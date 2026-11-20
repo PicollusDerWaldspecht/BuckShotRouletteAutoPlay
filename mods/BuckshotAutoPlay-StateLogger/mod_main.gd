@@ -1,5 +1,5 @@
 extends Node
-## BuckshotAutoPlay-StateLogger v0.1.0 - optional debugging tool.
+## BuckshotAutoPlay-StateLogger v0.1.1 - optional debugging tool.
 ## Watches the current scene, reads the game state of main.tscn and logs every
 ## change. It does not call or change anything in the game. Use it to record
 ## manual games (e.g. to check the documented dealer logic) or as an
@@ -10,12 +10,13 @@ extends Node
 
 const MOD_ID := "BuckshotAutoPlay-StateLogger"
 const LOG_NAME := "BuckshotAutoPlay-StateLogger"
-const VERSION := "0.1.0"
+const VERSION := "0.1.1"
 const STATE_LOG_PATH := "user://autoplay/state_log.jsonl"
 const POLL_INTERVAL_MS := 100
 
 var _reader
 var _scene_name := ""
+var _scene_id := 0
 var _last_key := ""
 var _next_poll_ms := 0
 var _log_file: FileAccess
@@ -44,8 +45,12 @@ func _process(_delta: float) -> void:
 
 	var scene := get_tree().current_scene
 	var scene_name := String(scene.name) if scene != null else ""
-	if scene_name != _scene_name:
-		_on_scene_changed(scene, scene_name)
+	var scene_id := scene.get_instance_id() if scene != null else 0
+	# The game reloads main.tscn after a death (death.tscn is only shown for a
+	# moment), so the name alone does not reveal a new scene instance.
+	if scene_id != _scene_id:
+		_on_scene_changed(scene, scene_name, scene_name == _scene_name)
+		_scene_id = scene_id
 
 	if scene_name != "main":
 		return
@@ -66,14 +71,17 @@ func _input(event: InputEvent) -> void:
 			ModLoaderLog.info("F8: no game state (scene '%s')" % _scene_name, LOG_NAME)
 
 
-func _on_scene_changed(scene: Node, scene_name: String) -> void:
-	ModLoaderLog.info("Scene: '%s' -> '%s'" % [_scene_name, scene_name], LOG_NAME)
+func _on_scene_changed(scene: Node, scene_name: String, reloaded: bool) -> void:
+	if reloaded:
+		ModLoaderLog.info("Scene: '%s' reloaded" % scene_name, LOG_NAME)
+	else:
+		ModLoaderLog.info("Scene: '%s' -> '%s'" % [_scene_name, scene_name], LOG_NAME)
 	_scene_name = scene_name
 	_last_key = ""
 	_bind_warned = false
 	if scene_name == "main" and _reader.bind(scene):
 		ModLoaderLog.info("Bound to main.tscn managers", LOG_NAME)
-	_write_line({"t_ms": Time.get_ticks_msec(), "event": "scene", "scene": scene_name})
+	_write_line({"t_ms": Time.get_ticks_msec(), "event": "scene", "scene": scene_name, "reloaded": reloaded})
 
 
 func _log_if_changed(state: Dictionary) -> void:

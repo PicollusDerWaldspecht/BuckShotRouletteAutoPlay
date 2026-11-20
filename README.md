@@ -21,6 +21,7 @@
 ```
 mods/<Namespace>-<Name>/   one folder per mod (manifest.json, mod_main.gd, ...)
 tools/build_mod.ps1        packs every mod into build/<Namespace>-<Name>.zip, -Install copies them into the game
+testdata/playtests/        recorded StateLogger games for testing the dealer model (see testdata/README.md)
 build/                     build output (ignored)
 ```
 

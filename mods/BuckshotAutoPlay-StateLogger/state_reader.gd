@@ -161,10 +161,19 @@ static func summary(s: Dictionary) -> String:
 	for it in item_data.get("dealer", []):
 		d_items.append(it["name"])
 	var hp: Dictionary = s.get("hp", {})
-	return "B%d R%d%s | HP %d vs %d (max %d) | dmg %d | shells [%s] | P: %s | D: %s | %s" % [
+	var cuffs: Dictionary = s.get("cuffs", {})
+	var cuff_text := ""
+	if cuffs.get("player", false):
+		cuff_text += " P-cuffed"
+	if cuffs.get("dealer", false):
+		cuff_text += " D-cuffed"
+	var wire: Dictionary = s.get("wire_cut", {})
+	if wire.get("player", false) or wire.get("dealer", false):
+		cuff_text += " wire-cut:%s%s" % ["P" if wire.get("player", false) else "", "D" if wire.get("dealer", false) else ""]
+	return "B%d R%d%s | HP %d vs %d (max %d) | dmg %d%s | shells [%s] | P: %s | D: %s | %s" % [
 		int(s.get("batch", -1)) + 1, int(s.get("round", 0)), " DoN" if s.get("endless", false) else "",
 		int(hp.get("player", 0)), int(hp.get("dealer", 0)), int(hp.get("max", 0)),
-		int(s.get("damage", 1)), seq, ", ".join(p_items), ", ".join(d_items), s.get("phase", "?"),
+		int(s.get("damage", 1)), cuff_text, seq, ", ".join(p_items), ", ".join(d_items), s.get("phase", "?"),
 	]
 
 
