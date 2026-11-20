@@ -1,0 +1,19 @@
+{
+	"name": "StateLogger",
+	"namespace": "BuckshotAutoPlay",
+	"version_number": "0.1.0",
+	"description": "Optional debugging tool: read-only logger for the Buckshot Roulette game state (HP, shells, items, turn phase). Changes nothing in the game and does not need the AutoPlay mod.",
+	"website_url": "",
+	"dependencies": [],
+	"extra": {
+		"godot": {
+			"authors": ["BuckShotRouletteAutoPlay"],
+			"optional_dependencies": [],
+			"load_before": [],
+			"incompatibilities": [],
+			"compatible_mod_loader_version": ["7.0.1"],
+			"compatible_game_version": ["2.2.0"],
+			"config_schema": {}
+		}
+	}
+}
