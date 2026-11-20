@@ -1,0 +1,19 @@
+{
+	"name": "InputTest",
+	"namespace": "BuckshotAutoPlay",
+	"version_number": "0.1.0",
+	"description": "Debug mod: checks that the game can be controlled from a mod. Plays a normal game with a simple rule set by calling the game's own functions (no fake mouse input). F9 pauses / resumes.",
+	"website_url": "",
+	"dependencies": [],
+	"extra": {
+		"godot": {
+			"authors": ["BuckShotRouletteAutoPlay"],
+			"optional_dependencies": [],
+			"load_before": [],
+			"incompatibilities": [],
+			"compatible_mod_loader_version": ["7.0.1"],
+			"compatible_game_version": ["2.2.0"],
+			"config_schema": {}
+		}
+	}
+}

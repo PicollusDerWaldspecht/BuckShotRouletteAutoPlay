@@ -1,5 +1,5 @@
 extends Node
-## BuckshotAutoPlay-StateLogger v0.1.1 - optional debugging tool.
+## BuckshotAutoPlay-StateLogger v0.2.0 - optional debugging tool.
 ## Watches the current scene, reads the game state of main.tscn and logs every
 ## change. It does not call or change anything in the game. Use it to record
 ## manual games (e.g. to check the documented dealer logic) or as an
@@ -10,7 +10,7 @@ extends Node
 
 const MOD_ID := "BuckshotAutoPlay-StateLogger"
 const LOG_NAME := "BuckshotAutoPlay-StateLogger"
-const VERSION := "0.1.1"
+const VERSION := "0.2.0"
 const STATE_LOG_PATH := "user://autoplay/state_log.jsonl"
 const POLL_INTERVAL_MS := 100
 
@@ -30,7 +30,7 @@ func _init() -> void:
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	var dir := ModLoaderMod.get_unpacked_dir().path_join(MOD_ID)
-	_reader = load(dir.path_join("state_reader.gd")).new()
+	_reader = load(dir.path_join("shared/state_reader.gd")).new()
 	DirAccess.make_dir_recursive_absolute("user://autoplay")
 	_log_file = FileAccess.open(STATE_LOG_PATH, FileAccess.WRITE)
 	ModLoaderLog.info("Ready. Full states go to %s" % ProjectSettings.globalize_path(STATE_LOG_PATH), LOG_NAME)

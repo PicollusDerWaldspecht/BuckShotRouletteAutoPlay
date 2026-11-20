@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
   Packs every mod in mods\<Namespace>-<Name>\ into build\<Namespace>-<Name>.zip
-  (Mod Loader layout) and optionally copies the zips into the game's mods folder.
+  (Mod Loader layout), adds the shared\ code to each zip, and optionally copies
+  the zips into the game's mods folder.
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File tools\build_mod.ps1 -Install
@@ -16,6 +17,7 @@ param(
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $modsSrc = Join-Path $root "mods"
+$sharedSrc = Join-Path $root "shared"
 $buildDir = Join-Path $root "build"
 
 Add-Type -AssemblyName System.IO.Compression
@@ -44,6 +46,15 @@ foreach ($dir in $modDirs) {
             $relative = $_.FullName.Substring($dir.FullName.Length + 1).Replace('\', '/')
             $entryName = "mods-unpacked/$modId/$relative"
             [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $_.FullName, $entryName) | Out-Null
+        }
+        # Shared code (shared\*) goes into every mod as mods-unpacked/<id>/shared/...
+        # so the mods do not depend on each other at runtime.
+        if (Test-Path $sharedSrc) {
+            Get-ChildItem $sharedSrc -Recurse -File | ForEach-Object {
+                $relative = $_.FullName.Substring($sharedSrc.Length + 1).Replace('\', '/')
+                $entryName = "mods-unpacked/$modId/shared/$relative"
+                [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $_.FullName, $entryName) | Out-Null
+            }
         }
     } finally {
         $zip.Dispose()

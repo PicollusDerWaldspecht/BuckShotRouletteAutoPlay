@@ -6,8 +6,18 @@
 
 | Mod | Status | What it does |
 |---|---|---|
-| `BuckshotAutoPlay-StateLogger` | v0.1.0 | Optional debugging tool: read-only logger for the game state. Changes nothing in the game and does not need the AutoPlay mod. Install it only when you want to record games, e.g. manual games to check the documented dealer logic. |
-| `BuckshotAutoPlay-AutoPlay` | planned | The bot itself. Will log its own decisions (state, chosen action, reason) and does not depend on the StateLogger. |
+| `BuckshotAutoPlay-StateLogger` | v0.2.0 | Optional debugging tool: read-only logger for the game state. Changes nothing in the game and does not need the AutoPlay mod. Install it only when you want to record games, e.g. manual games to check the documented dealer logic. |
+| `BuckshotAutoPlay-InputTest` | v0.1.0 | Debug mod: checks that the game can be controlled from a mod. Plays a normal game with a simple rule set by calling the game's own functions. Not the real strategy. |
+| `BuckshotAutoPlay-AutoPlay` | planned | The bot itself. Will log its own decisions (state, chosen action, reason) and does not depend on the debug mods. |
+
+Shared code lives in `shared/` and is copied into every mod zip by the build script (`mods-unpacked/<id>/shared/...`), so the mods do not depend on each other at runtime.
+
+### InputTest
+
+- Start a game from the menu yourself (Start clears the save). From the bathroom on the bot plays: doors, waiver (signs `BOT`), item briefcase and slots, items, shotgun, ending briefcase. Double or Nothing is declined.
+- Rules (see `simple_policy.gd`): cigarettes below max HP; chamber live → handsaw, handcuffs, shoot the dealer; chamber blank → shoot yourself. Beer, magnifier and the Double or Nothing items are ignored.
+- **F9** pauses / resumes the bot.
+- Actions go to `modloader.log` (tag `BuckshotAutoPlay-InputTest`) and `%APPDATA%\Godot\app_userdata\Buckshot Roulette\autoplay\inputtest_actions.jsonl`.
 
 ### StateLogger
 
@@ -20,6 +30,7 @@
 
 ```
 mods/<Namespace>-<Name>/   one folder per mod (manifest.json, mod_main.gd, ...)
+shared/                    code used by several mods (state_reader.gd), copied into each zip
 tools/build_mod.ps1        packs every mod into build/<Namespace>-<Name>.zip, -Install copies them into the game
 testdata/playtests/        recorded StateLogger games for testing the dealer model (see testdata/README.md)
 build/                     build output (ignored)

@@ -1,7 +1,8 @@
 extends RefCounted
-## Read-only access to the game state of res://scenes/main.tscn.
-## Never writes to game objects. Node paths and property names come from the
-## decompiled game (see Notion page "6 · Game-State auslesen").
+## Shared, read-only access to the game state of res://scenes/main.tscn.
+## Used by several mods; tools/build_mod.ps1 copies it into each mod zip as
+## shared/state_reader.gd. Never writes to game objects. Node paths and
+## property names come from the decompiled game (Notion page 6).
 
 const MGR := "standalone managers/"
 
@@ -15,6 +16,9 @@ var perm: Node      # PermissionManager
 var cursor: Node    # CursorManager
 var interaction: Node  # InteractionManager
 var shooting: Node  # ShotgunShooting
+var intro: Node     # IntroManager
+var sign: Node      # Signature (waiver)
+var brief: Node     # BriefcaseMachine (ending)
 
 
 func bind(scene: Node) -> bool:
@@ -28,6 +32,9 @@ func bind(scene: Node) -> bool:
 	cursor = _mgr("cursor manager")
 	interaction = _mgr("interaction manager")
 	shooting = _mgr("shotgun shooting")
+	intro = _mgr("intro manager")
+	sign = _mgr("signature manager")
+	brief = _mgr("briefcase machine")
 	return is_bound()
 
 
@@ -134,9 +141,63 @@ func phase() -> String:
 	for grid in items.gridParentArray:
 		if grid != null and grid.get_child_count() > 0 and grid.get_child(0).interactionAllowed:
 			return "item_grab_slot"
-	if rm.intbranch_yes != null and rm.intbranch_yes.interactionAllowed:
+	if _allowed(rm, "intbranch_yes"):
 		return "double_or_nothing"
+	if is_instance_valid(sign):
+		var letters: Array = sign.intbranches
+		if not letters.is_empty() and is_instance_valid(letters[0]) and letters[0].interactionAllowed:
+			return "waiver_sign"
+		if _allowed(sign, "intrbranch_waiver"):
+			return "waiver_pickup"
+	if _allowed(intro, "intbranch_bathroomdoor"):
+		return "bathroom_door"
+	if _allowed(intro, "intbranch_backroomdoor"):
+		return "backroom_door"
+	if _allowed(brief, "intbranch_L") or _allowed(brief, "intbranch_R"):
+		return "ending_latch"
+	if _allowed(brief, "intbranch_lid"):
+		return "ending_lid"
 	return "busy"
+
+
+## Player items with their nodes, in table order (for mods that act on them).
+func player_item_nodes() -> Array:
+	var result: Array = []
+	var parent: Node = items.itemSpawnParent
+	if not is_instance_valid(parent):
+		return result
+	for node in parent.get_children():
+		if node.get_child_count() < 2:
+			continue
+		var indicator: Node = node.get_child(0)
+		var branch: Node = node.get_child(1)
+		if not ("isDealerItem" in indicator) or not ("itemName" in branch):
+			continue
+		if branch.isPlayerSide and not indicator.isDealerItem:
+			result.append({
+				"name": branch.itemName,
+				"node": node,
+				"usable": branch.interactionAllowed and not branch.interactionInvalid,
+			})
+	return result
+
+
+## Free player slot that currently accepts an item, as gridIndex, or -1.
+func free_slot() -> int:
+	for grid in items.gridParentArray:
+		if grid != null and grid.get_child_count() > 0:
+			var branch: Node = grid.get_child(0)
+			if branch.interactionAllowed:
+				return branch.gridIndex
+	return -1
+
+
+## True if obj.<prop> is a live InteractionBranch that currently allows input.
+func _allowed(obj: Object, prop: String) -> bool:
+	if not is_instance_valid(obj) or not (prop in obj):
+		return false
+	var branch = obj.get(prop)
+	return is_instance_valid(branch) and branch.interactionAllowed
 
 
 func _player_turn() -> bool:
