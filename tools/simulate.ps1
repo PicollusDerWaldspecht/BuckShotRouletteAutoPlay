@@ -8,9 +8,10 @@
   powershell -ExecutionPolicy Bypass -File tools\simulate.ps1 -Attempts 500 -Seed 7
   powershell -ExecutionPolicy Bypass -File tools\simulate.ps1 -Mode tune -Attempts 200 -Seed 3 -Sweeps 1
   powershell -ExecutionPolicy Bypass -File tools\simulate.ps1 -Mode check -Attempts 300 -Seed 21 -Overrides '{"weights.hp_player":60}'
+  powershell -ExecutionPolicy Bypass -File tools\simulate.ps1 -Mode deaths -Attempts 400 -Seed 17
 #>
 param(
-    [ValidateSet("compare", "tune", "check", "don")]
+    [ValidateSet("compare", "tune", "check", "don", "deaths")]
     [string]$Mode = "compare",
     [int]$Attempts = 200,
     [int]$Seed = 1,
@@ -25,8 +26,8 @@ $exe = Join-Path $GameDir "Buckshot Roulette.exe"
 if (-not (Test-Path $exe)) { throw "Game exe not found: $exe" }
 
 $repoPath = $root.Replace('\', '/')
-$extra = if ($Mode -in @("check", "don")) { $Overrides } else { "$Sweeps" }
+$extra = if ($Mode -in @("check", "don", "deaths")) { $Overrides } else { "$Sweeps" }
 & $exe --headless --script $script -- $Mode $Attempts $Seed $extra 2>&1 | ForEach-Object { "$_" } | Where-Object {
-    $_ -match '^(==|  )' -or $_ -match 'SCRIPT ERROR|Parse Error' -or $_.Contains($repoPath)
+    $_ -match '^(==|  |--)' -or $_ -match 'SCRIPT ERROR|Parse Error' -or $_.Contains($repoPath)
 }
 exit $LASTEXITCODE

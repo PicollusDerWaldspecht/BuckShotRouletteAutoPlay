@@ -9,7 +9,10 @@ extends RefCounted
 ##
 ## Magnifying glass and burner phone give the bot nothing it does not already
 ## know, so the search ignores them; they are only used as free discards to
-## make room in the slots (see discard_for_slots()).
+## make room in the slots (see discard_for_slots()). Exception: if the dealer
+## holds adrenaline he can steal them (and the order of the player's items
+## decides what he steals), so then the search includes them and decides itself
+## whether and when to use them.
 ##
 ## Items: each further copy of the same item counts less (item_decay). The
 ## next handout is part of the score: every item that will fit is worth what an
@@ -43,6 +46,13 @@ var weights := {
 	# 0 = off (v0.3.0 behaviour). Checked on fresh seeds 31 and 41 (400 attempts):
 	# SCORE 1.74 -> 1.65 and 2.13 -> 2.08 with 1.0; 2.0 was no better than off.
 	"dealer_handout": 1.0,
+	# Score of the player's death in Double or Nothing (normal game: LOSS).
+	# A death there loses the whole run, a batch win is only one step, so a
+	# risky win (e.g. 75 % WIN / 25 % death) must not beat a safe round end.
+	# Death analysis (tests/simulate.gd deaths), 400 DoN cycles per seed:
+	# deaths 2 -> 1 (seed 61) and 4 -> 2 (seed 71) with -3000; -2000 no better
+	# than -1000, -6000 same as -3000.
+	"death_don": -3000.0,
 }
 ## Item maxima per side (amount_main / amount_active in DoN), Notion page 4.
 const ITEM_MAX_NORMAL := {
@@ -65,6 +75,9 @@ var item_values := {
 	GM.ITEM_PHONE: 1.0,
 }
 var max_nodes := 20000
+## "value": normal play (score). "survival": analysis only - maximises the
+## chance to be alive at the end of the round (dead = 0, anything else = 1).
+var objective := "value"
 ## Items handed out at the start of the next round (0 = unknown / none).
 var next_round_items := 0
 
@@ -97,18 +110,20 @@ func best_action(state: Dictionary) -> Dictionary:
 	}
 
 
-## Actions the search considers (all legal ones except no-effect items).
+## Actions the search considers (all legal ones except no-effect items, unless
+## the dealer can steal those with adrenaline).
 func search_actions(state: Dictionary) -> Array:
 	var actions: Array = []
+	var steal := dealer_can_steal(state)
 	for a in GM.player_actions(state):
-		if a["type"] == "item" and a["name"] in NO_EFFECT_ITEMS:
+		if a["type"] == "item" and a["name"] in NO_EFFECT_ITEMS and not steal:
 			continue
 		actions.append(a)
 	return actions
 
 
 func _action_value(state: Dictionary, action: Dictionary) -> float:
-	var total: float = -weights["item_use"] if action["type"] != "shoot" else 0.0
+	var total: float = -weights["item_use"] if action["type"] != "shoot" and objective == "value" else 0.0
 	for o in GM.apply_player_action(state, action):
 		for r in DM.resolve(o["state"]):
 			total += o["p"] * r["p"] * _value(r["state"])
@@ -134,16 +149,20 @@ func _value(s: Dictionary) -> float:
 
 
 func terminal(s: Dictionary) -> float:
+	if objective == "survival":
+		return 0.0 if s["result"] == "player_dead" else 1.0
 	match s["result"]:
 		"dealer_dead":
 			return WIN
 		"player_dead":
-			return LOSS
+			return weights["death_don"] if s["endless"] else LOSS
 	return evaluate(s)
 
 
 ## Heuristic score of a state (used at round ends and when the budget is spent).
 func evaluate(s: Dictionary) -> float:
+	if objective == "survival":
+		return 1.0
 	var v: float = weights["hp_player"] * s["hp_player"] + weights["hp_dealer"] * s["hp_dealer"]
 	if s["hp_player"] == 1:
 		v += weights["one_hp"]
@@ -189,9 +208,15 @@ func _item_value(s: Dictionary, side: String, name: String) -> float:
 	return item_values.get(name, 0.0)
 
 
+static func dealer_can_steal(s: Dictionary) -> bool:
+	return GM.ITEM_ADRENALINE in s["items_dealer"]
+
+
 static func state_key(s: Dictionary) -> String:
 	var p: Array = s["items_player"].duplicate()
-	p.sort()
+	# The order matters only for what the dealer steals with adrenaline.
+	if not dealer_can_steal(s):
+		p.sort()
 	return JSON.stringify([s["shells"], s["hp_player"], s["hp_dealer"], p, s["items_dealer"],
 		s["player_cuffed"], s["player_breaks_next"], s["dealer_cuffed"], s["dealer_breaks_next"],
 		s["sawed"], s["wire_player"], s["wire_dealer"], s["dealer_known"]])
@@ -202,9 +227,12 @@ static func state_key(s: Dictionary) -> String:
 ## fire the last shells, so waiting for the last shell can miss the chance.
 ## The candidate that raises evaluate() most is used (in DoN this keeps a type
 ## at its maximum, out of the pool, unless dropping it is still better).
+## Not while the dealer holds adrenaline: then the search handles these items.
 ## Returns an item action or {}.
 func discard_for_slots(state: Dictionary) -> Dictionary:
 	if next_round_items <= 0 or 8 - state["items_player"].size() >= next_round_items:
+		return {}
+	if dealer_can_steal(state):
 		return {}
 	var base := evaluate(state)
 	var best := {}

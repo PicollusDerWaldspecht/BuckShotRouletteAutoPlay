@@ -336,6 +336,43 @@ func _planner_tests() -> void:
 	s = _state({"shells": ["blank", "live"], "items_player": ["handsaw", "handcuffs", "beer", "cigarettes", "handsaw", "handcuffs", "beer", "cigarettes"]})
 	_check("planner: no free discard without magnifier / phone", planner.discard_for_slots(s).is_empty())
 
+	# DoN death (simulator, seed 17 cycle 319): the dealer holds adrenaline and
+	# steals the first fitting player item. The free discard of the leading
+	# magnifier changed what he steals and cut survival from 0.50 to 0.17.
+	# With adrenaline on his side, magnifier / phone are part of the search.
+	s = _state({"shells": ["live", "blank", "blank", "live", "blank"], "hp_player": 2, "hp_dealer": 2, "max_hp": 2, "endless": true,
+		"items_player": ["magnifying glass", "burner phone", "cigarettes", "magnifying glass", "magnifying glass"],
+		"items_dealer": ["cigarettes", "inverter", "inverter", "handcuffs", "adrenaline"]})
+	planner = Planner.new()
+	planner.next_round_items = 4
+	_check("planner: no free discard while the dealer can steal", planner.discard_for_slots(s).is_empty(), str(planner.discard_for_slots(s)))
+	var names: Array = []
+	for a in planner.search_actions(s):
+		names.append(a.get("name", ""))
+	_check("planner: magnifier searched while the dealer can steal", "magnifying glass" in names, str(names))
+	var sp = Planner.new()
+	sp.objective = "survival"
+	var keep: float = sp.best_action(s)["value"]
+	_check("planner: steal case keeps survival 0.5", absf(keep - 0.5) < 0.01, "%.3f" % keep)
+	r = planner.best_action(s)
+	var s_after := -1.0
+	for alt in sp.best_action(s)["alternatives"]:
+		if alt["action"] == r["action"]:
+			s_after = alt["value"]
+	# DoN death (simulator, seed 17 cycle 363): the inverter gave 75 % batch win
+	# and 25 % death; shooting the blank at himself is a safe round. In DoN a
+	# death loses the run, so the safe way must win.
+	var s363 := _state({"shells": ["blank", "live", "blank", "live", "blank"], "hp_player": 3, "hp_dealer": 3, "max_hp": 4, "endless": true,
+		"items_player": ["inverter", "beer", "expired medicine", "handsaw", "handsaw"],
+		"items_dealer": ["inverter", "handcuffs", "inverter", "expired medicine", "handsaw"]})
+	var r363: Dictionary = Planner.new().best_action(s363)
+	var s363_val := -1.0
+	for alt in sp.best_action(s363)["alternatives"]:
+		if alt["action"] == r363["action"]:
+			s363_val = alt["value"]
+	_check("planner: DoN prefers the safe round over a risky win", s363_val > 0.99, "%s: survival %.3f | %s" % [_act_text(r363["action"]), s363_val, _alts(r363)])
+	_check("planner: chosen action keeps the survival chance", s_after > keep - 0.01, "%s: %.3f vs %.3f" % [_act_text(r["action"]), s_after, keep])
+
 	# A surplus beer is worth less than the slot it frees: on the last (blank)
 	# shell with 8 items, beer ends the round just like the shot but makes room.
 	s = _state({"shells": ["blank"], "items_player": ["beer", "beer", "beer", "beer", "beer", "handcuffs", "handsaw", "handcuffs"]})
@@ -369,6 +406,20 @@ func _planner_tests() -> void:
 	var ms := Time.get_ticks_msec() - t0
 	print("  worst case: %d ms, %d nodes, approximate=%s, best=%s (%.1f)" % [ms, big_r["nodes"], big_r["approximate"], _act_text(big_r["action"]), big_r["value"]])
 	_check("planner: worst case under 3 s", ms < 3000, "%d ms" % ms)
+
+	# Worst case with dealer adrenaline: magnifier / phone are searched as well.
+	var big_steal := _state({
+		"shells": ["live", "blank", "live", "blank", "live", "live", "blank", "blank"],
+		"hp_player": 4, "hp_dealer": 4, "max_hp": 4, "endless": true,
+		"items_player": ["magnifying glass", "burner phone", "beer", "magnifying glass", "cigarettes", "handsaw", "magnifying glass", "inverter"],
+		"items_dealer": ["adrenaline", "magnifying glass", "beer", "handcuffs", "burner phone", "inverter", "adrenaline", "handsaw"],
+	})
+	planner = Planner.new()
+	t0 = Time.get_ticks_msec()
+	big_r = planner.best_action(big_steal)
+	ms = Time.get_ticks_msec() - t0
+	print("  worst case with adrenaline: %d ms, %d nodes, approximate=%s, best=%s (%.1f)" % [ms, big_r["nodes"], big_r["approximate"], _act_text(big_r["action"]), big_r["value"]])
+	_check("planner: worst case with adrenaline under 5 s", ms < 5000, "%d ms" % ms)
 
 
 func _planner_tie_tests() -> void:

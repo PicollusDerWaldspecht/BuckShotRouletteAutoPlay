@@ -16,6 +16,9 @@ extends SceneTree
 ##   don <attempts> <seed> [json]     Double or Nothing: whole cycles of 3 random
 ##                                    batches (RoundManager.GenerateRandomBatches),
 ##                                    simple rules vs planner (with overrides)
+##   deaths <attempts> <seed> [json]  DoN cycles with the planner; every death is
+##                                    printed with its fatal round and, per decision,
+##                                    the best possible and the chosen survival chance
 ##   check <attempts> <seed> <json>   planner defaults vs the given overrides
 ##                                    (e.g. {"weights.hp_player":60}) on batches 2+3
 ##
@@ -29,6 +32,8 @@ var DM
 var Planner
 var rng := RandomNumberGenerator.new()
 var _don := false
+var _record := false
+var _last_value := 0.0
 
 # Normal game rounds per batch (Notion page 1): [live, blank, items].
 const BATCHES := [
@@ -66,6 +71,10 @@ func _init() -> void:
 	elif mode == "don":
 		_don = true
 		_don_compare(attempts, seed, JSON.parse_string(args[3]) if args.size() > 3 else {})
+	elif mode == "deaths":
+		_don = true
+		_record = true
+		_deaths(attempts, seed, JSON.parse_string(args[3]) if args.size() > 3 else {})
 	elif mode == "check":
 		_check_overrides(attempts, seed, JSON.parse_string(args[3]) if args.size() > 3 else {})
 	else:
@@ -182,6 +191,78 @@ func _run_don(policy: String, overrides: Dictionary, attempts: int, seed: int) -
 	}
 
 
+# --- death analysis -------------------------------------------------------------
+
+func _deaths(attempts: int, seed: int, overrides: Dictionary) -> void:
+	print("== death analysis: %d DoN cycles, seed %d, overrides %s" % [attempts, seed, JSON.stringify(overrides)])
+	var deaths: Array = []
+	for i in range(attempts):
+		rng.seed = seed * 100003 + i
+		var cfgs: Array = [_don_batch(), _don_batch(), _don_batch()]
+		for b in range(3):
+			var res := _play_batch(b, "planner", overrides, cfgs[b])
+			if not res["won"]:
+				res["cycle"] = i
+				res["batch"] = b
+				deaths.append(res)
+				break
+	print("  %d deaths in %d cycles" % [deaths.size(), attempts])
+	var sp = Planner.new()
+	sp.objective = "survival"
+	var avoidable := 0
+	var luck_only := 0
+	for d in deaths:
+		var cfg: Dictionary = d["cfg"]
+		print("-- death: cycle %d, batch %d, round %d, batch HP %d, rounds %s" % [d["cycle"], d["batch"] + 1, d["round"], cfg["hp"], str(cfg["rounds"])])
+		var worst_gap := 0.0
+		var round_start_smax := -1.0
+		for e in d["trace"]:
+			if e["kind"] == "player":
+				var st: Dictionary = e["state"]
+				var r: Dictionary = sp.best_action(st)
+				var s_max: float = r["value"]
+				var s_chosen := -1.0
+				for alt in r["alternatives"]:
+					if alt["action"] == e["action"]:
+						s_chosen = alt["value"]
+				if s_chosen < 0.0:
+					# discard (not part of the search): best survival after it
+					var after: Dictionary = GM.apply_player_action(st, e["action"])[0]["state"]
+					s_chosen = sp.best_action(after)["value"] if after["result"] == "" else sp.terminal(after)
+				if round_start_smax < 0.0:
+					round_start_smax = s_max
+				worst_gap = maxf(worst_gap, s_max - s_chosen)
+				print("   P  HP %d v %d [%s] P:%s D:%s | %s | EV %.1f | survive: chosen %.3f, best %.3f (%s)%s" % [
+					st["hp_player"], st["hp_dealer"], _seq(st["shells"]), _short(st["items_player"]), _short(st["items_dealer"]),
+					_act(e["action"]), e["value"], s_chosen, s_max, _act(r["action"]), "  <-- riskier than needed" if s_max - s_chosen > 0.01 else ""])
+			else:
+				print("   %s p=%.2f %s" % ["D" if e["kind"] == "dealer" else "~", e["p"], " > ".join(PackedStringArray(e["log"]))])
+		if worst_gap > 0.01:
+			avoidable += 1
+		else:
+			luck_only += 1
+		print("   => survival chance at the first decision of the fatal round: %.3f; largest gap chosen vs best: %.3f" % [round_start_smax, worst_gap])
+	print("== summary: %d deaths, %d with a riskier-than-needed decision, %d where every decision was the safest" % [deaths.size(), avoidable, luck_only])
+
+
+func _seq(shells: Array) -> String:
+	var t := ""
+	for x in shells:
+		t += "L" if x == "live" else "B"
+	return t
+
+
+func _short(items: Array) -> String:
+	var parts := PackedStringArray()
+	for n in items:
+		parts.append(String(n).substr(0, 6))
+	return ",".join(parts)
+
+
+func _act(a: Dictionary) -> String:
+	return "%s %s" % [a["type"], a.get("target", a.get("name", ""))]
+
+
 # --- check ----------------------------------------------------------------------
 
 func _check_overrides(attempts: int, seed: int, overrides: Dictionary) -> void:
@@ -286,6 +367,10 @@ func _play_batch(b: int, policy: String, overrides: Dictionary, cfg := {}) -> Di
 		var next_items: int = batch["rounds"][mini(round_i + 1, 4)][2]
 		var played := _play_round(s, policy, next_items, overrides)
 		s = played["state"]
+		if _record:
+			res["trace"] = played["trace"]
+			res["cfg"] = batch
+			res["round"] = round_i
 		res["damage"] += played["damage"]
 		res["item_uses"] += played["item_uses"]
 		if s["result"] == "dealer_dead":
@@ -311,26 +396,38 @@ func _play_round(s: Dictionary, policy: String, next_items: int, overrides: Dict
 	planner.next_round_items = next_items
 	var damage := 0
 	var item_uses := 0
+	var trace: Array = []
 	for step in range(200):
 		if s["result"] != "":
 			break
 		var before: int = s["hp_player"]
 		if s["turn"] == "dealer":
-			s = _sample(DM.resolve(s))
+			var o: Dictionary = _sample_o(DM.resolve(s))
+			if _record:
+				trace.append({"kind": "dealer", "p": o["p"], "log": o["log"]})
+			s = o["state"]
 		else:
 			var action: Dictionary = _simple(s) if policy == "simple" else _planned(planner, s)
 			if action["type"] != "shoot":
 				item_uses += 1
-			s = _sample(GM.apply_player_action(s, action))
+			if _record:
+				trace.append({"kind": "player", "state": GM.copy(s), "action": action, "value": _last_value})
+			var po: Dictionary = _sample_o(GM.apply_player_action(s, action))
+			if _record and po["p"] < 0.999:
+				trace.append({"kind": "chance", "p": po["p"], "log": po["log"]})
+			s = po["state"]
 		damage += maxi(0, before - s["hp_player"])
-	return {"state": s, "damage": damage, "item_uses": item_uses}
+	return {"state": s, "damage": damage, "item_uses": item_uses, "trace": trace}
 
 
 func _planned(planner, s: Dictionary) -> Dictionary:
 	var discard: Dictionary = planner.discard_for_slots(s)
 	if not discard.is_empty():
+		_last_value = NAN
 		return discard
-	return planner.best_action(s)["action"]
+	var r: Dictionary = planner.best_action(s)
+	_last_value = r["value"]
+	return r["action"]
 
 
 ## Same rules as mods/BuckshotAutoPlay-InputTest/simple_policy.gd, on model states.
@@ -368,6 +465,16 @@ func _shuffle(a: Array) -> void:
 		var t = a[i]
 		a[i] = a[j]
 		a[j] = t
+
+
+func _sample_o(outcomes: Array) -> Dictionary:
+	var r := rng.randf()
+	var acc := 0.0
+	for o in outcomes:
+		acc += o["p"]
+		if r <= acc:
+			return o
+	return outcomes[outcomes.size() - 1]
 
 
 func _sample(outcomes: Array) -> Dictionary:

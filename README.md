@@ -10,7 +10,7 @@
 
 | Mod | Status | What it does |
 |---|---|---|
-| `BuckshotAutoPlay-AutoPlay` | v0.5.0 | The bot. Reads the full game state and picks every move with an Expectimax search against a model of the dealer. Plays the normal game, or Double or Nothing with `--autoplay-don` / `--autoplay-don-cycles=N`. |
+| `BuckshotAutoPlay-AutoPlay` | v0.5.1 | The bot. Reads the full game state and picks every move with an Expectimax search against a model of the dealer. Plays the normal game, or Double or Nothing with `--autoplay-don` / `--autoplay-don-cycles=N`. |
 | `BuckshotAutoPlay-InputTest` | v0.5.1 | Debug mod: plays with a simple rule set, to check that the game can be controlled from a mod. Not the real strategy. |
 | `BuckshotAutoPlay-StateLogger` | v0.2.2 | Optional debugging tool: read-only logger for the game state. Changes nothing in the game. Useful to record manual games, e.g. to check the documented dealer logic. |
 
@@ -93,6 +93,7 @@ powershell -ExecutionPolicy Bypass -File tools\simulate.ps1 -Mode tune -Attempts
 - Planner tests: scenarios with a known right answer and a worst-case speed check (8 shells, full slots on both sides).
 - Simulation (`compare`): whole batches of the normal game against the dealer model, simple rules vs planner, same random seeds for both. Reports per batch the win rate, damage taken, rounds ending on 1 HP and items lost to full slots, plus a combined SCORE (lower is better: 50 per death + damage + 5 per 1-HP round end + 2 per lost item).
 - Double or Nothing (`don`): whole DoN cycles of 3 random batches (like `RoundManager.GenerateRandomBatches`), simple rules vs planner, with the chance to survive N cycles.
+- Death analysis (`deaths`): plays DoN cycles with the planner and prints every death with its fatal round. For each player decision it shows the survival chance of the chosen move next to the best possible one (planner with `objective = "survival"`), so a death is either bad luck (every move was the safest) or a riskier-than-needed decision to fix.
 - Tuning (`tune`): coordinate search over the planner's weights and item values on batches 2 and 3 (each value tried at x0.5 and x1.5, kept if SCORE improves), all candidates on the same seeds. Check the result on fresh seeds with `compare` before adopting it.
 
 ## License
