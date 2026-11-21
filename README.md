@@ -10,29 +10,35 @@
 
 | Mod | Status | What it does |
 |---|---|---|
-| `BuckshotAutoPlay-StateLogger` | v0.2.1 | Optional debugging tool: read-only logger for the game state. Changes nothing in the game and does not need the AutoPlay mod. Install it only when you want to record games, e.g. manual games to check the documented dealer logic. |
-| `BuckshotAutoPlay-InputTest` | v0.3.0 | Debug mod: checks that the game can be controlled from a mod. Plays a normal game with a simple rule set by calling the game's own functions. Not the real strategy. |
-| `BuckshotAutoPlay-AutoPlay` | planned | The bot itself. Will log its own decisions (state, chosen action, reason) and does not depend on the debug mods. |
+| `BuckshotAutoPlay-AutoPlay` | v0.1.0 | The bot. Reads the full game state and picks every move with an Expectimax search against a model of the dealer. Normal game only for now (Double or Nothing is declined). |
+| `BuckshotAutoPlay-InputTest` | v0.4.0 | Debug mod: plays with a simple rule set, to check that the game can be controlled from a mod. Not the real strategy. |
+| `BuckshotAutoPlay-StateLogger` | v0.2.2 | Optional debugging tool: read-only logger for the game state. Changes nothing in the game. Useful to record manual games, e.g. to check the documented dealer logic. |
+
+**AutoPlay and InputTest are both bots: install only one of them at a time** (the build script refuses to install both). The StateLogger can run next to either.
 
 Shared code lives in `shared/` and is copied into every mod zip by the build script (`mods-unpacked/<id>/shared/...`), so the mods do not depend on each other at runtime.
 
-### InputTest
+### Bots (AutoPlay, InputTest)
+
+Both use the shared driver `shared/bot_driver.gd`; only the decision rule differs.
 
 - Start a game from the menu yourself (Start clears the save). From the bathroom on the bot plays: doors, waiver (signs `BOT`), item briefcase and slots, items, shotgun, ending briefcase and "press any key" back to the menu. Double or Nothing (pill bottle in the bathroom) is skipped.
-- Rules (see `simple_policy.gd`): cigarettes below max HP; chamber live → handsaw, handcuffs, shoot the dealer; chamber blank → shoot yourself. Beer, magnifier and the Double or Nothing items are ignored.
-- Unattended test run: launch the game with `-- --autoplay-start` and the bot presses Start in the menu once (this clears the save, like a click):
+- Unattended run: launch the game with `-- --autoplay-start` and the bot presses Start in the menu once (this clears the save, like a click):
   ```
   "Buckshot Roulette.exe" -- --autoplay-start
   ```
 - Do not launch `res://scenes/main.tscn` directly: only the menu sets the game language, so formatted texts (shell count, "NAME WINS!") break.
 - **F9** pauses / resumes the bot.
-- Actions go to `modloader.log` (tag `BuckshotAutoPlay-InputTest`) and `%APPDATA%\Godot\app_userdata\Buckshot Roulette\autoplay\inputtest_actions_<date>T<time>.jsonl` (one file per game launch).
+- Actions go to `modloader.log` and to `%APPDATA%\Godot\app_userdata\Buckshot Roulette\autoplay\<autoplay|inputtest>_actions_<date>T<time>.jsonl` (one file per game launch). AutoPlay logs every decision with its expected value and the values of the alternatives.
+
+AutoPlay (`autoplay_policy.gd` + `shared/planner.gd`): Expectimax over the current round. Player moves are maximised, the dealer's turns come from the dealer model with their probabilities (coin flips, medicine, phone). Round ends are scored by HP, items on both sides and free slots for the next handout. Magnifier and burner phone tell the bot nothing new; they are only used as free discards when the next handout would not fit.
+
+InputTest (`simple_policy.gd`): cigarettes below max HP; chamber live → handsaw, handcuffs, shoot the dealer; chamber blank → shoot yourself.
 
 ### StateLogger
 
-- Every state change in `main.tscn` (HP, shell order, items on both sides, cuffs, saw, wire cut, which input the game is waiting for) is written as one JSON line to
-  `%APPDATA%\Godot\app_userdata\Buckshot Roulette\autoplay\state_log_<date>T<time>.jsonl` (one file per game launch)
-- A one-line summary per change goes to `%APPDATA%\Godot\app_userdata\Buckshot Roulette\logs\modloader.log`
+- Every state change in `main.tscn` (HP, shell order, items on both sides, cuffs, saw, wire cut, which input the game is waiting for) is written as one JSON line to `%APPDATA%\Godot\app_userdata\Buckshot Roulette\autoplay\state_log_<date>T<time>.jsonl` (one file per game launch).
+- A one-line summary per change goes to `%APPDATA%\Godot\app_userdata\Buckshot Roulette\logs\modloader.log`.
 - Press **F8** in game to write the full current state to the ModLoader log.
 
 ## Layout
@@ -40,13 +46,17 @@ Shared code lives in `shared/` and is copied into every mod zip by the build scr
 ```
 mods/<Namespace>-<Name>/   one folder per mod (manifest.json, mod_main.gd, ...)
 shared/                    code used by several mods, copied into each zip:
-                             state_reader.gd  (read the game state)
-                             game_model.gd    (round state + rules as pure functions)
-                             dealer_model.gd  (DealerChoice rebuild, outcomes with probabilities)
-tests/run_tests.gd         headless tests for the models (unit + replay of recorded games)
+                             state_reader.gd  read the game state
+                             bot_driver.gd    bot loop: phases, actions, logging
+                             game_model.gd    round state + rules as pure functions
+                             dealer_model.gd  dealer decisions, outcomes with probabilities
+                             planner.gd       Expectimax search + round-end scoring
+tests/run_tests.gd         headless tests (compile check, unit, replay, planner)
+tests/simulate.gd          offline comparison of bot policies over whole batches
 tools/run_tests.ps1        runs the tests with the game exe, exit code 0 = passed
-tools/build_mod.ps1        packs every mod into build/<Namespace>-<Name>.zip, -Install copies them into the game
-testdata/playtests/        recorded StateLogger games for testing the dealer model (see testdata/README.md)
+tools/simulate.ps1         runs the offline comparison
+tools/build_mod.ps1        packs the mods into build/<Namespace>-<Name>.zip, -Install copies them into the game
+testdata/playtests/        recorded games (see testdata/README.md)
 build/                     build output (ignored)
 ```
 
@@ -57,21 +67,25 @@ The folder name must match `namespace-name` from the mod's `manifest.json`; the 
 Requires the Mod Loader to be set up in the game folder once (Mod Loader self-setup, see the project notes).
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\build_mod.ps1 -Install
+powershell -ExecutionPolicy Bypass -File tools\build_mod.ps1 -Mod BuckshotAutoPlay-AutoPlay,BuckshotAutoPlay-StateLogger -Install -Clean
 ```
 
-Build a single mod with `-Mod BuckshotAutoPlay-StateLogger`. Then start the game normally. Mod code must stay compatible with Godot 4.1 GDScript.
+`-Clean` removes every other `BuckshotAutoPlay-*.zip` from the game's mods folder (so switching between AutoPlay and InputTest never leaves two bots installed). Mod code must stay compatible with Godot 4.1 GDScript.
 
-## Tests
+## Tests and simulation
 
-The game and dealer models are tested headless with the game exe (`--headless --script`), no Godot editor needed:
+Both run headless with the game exe (`--headless --script`), no Godot editor needed:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File toolsun_tests.ps1
+powershell -ExecutionPolicy Bypass -File tools\run_tests.ps1
+powershell -ExecutionPolicy Bypass -File tools\simulate.ps1 -Attempts 500 -Seed 7
 ```
 
+- Compile check: every shared and mod script must compile (except the ones that need the ModLoader API, checked in game).
 - Unit tests: rules and dealer scenarios taken from recorded games (e.g. the dealer's stale knowledge after beer).
-- Replay tests: every player decision in `testdata/playtests/*inputtest*actions*.jsonl` is replayed in the model (player action + dealer turns) and must reach the state the real game showed at the next decision.
+- Replay tests: every player decision in `testdata/playtests/*actions*.jsonl` is replayed in the model (player action + dealer turns) and must reach the state the real game showed at the next decision.
+- Planner tests: scenarios with a known right answer and a worst-case speed check (8 shells, full slots on both sides).
+- Simulation: whole batches of the normal game against the dealer model, simple rules vs planner, same random seeds for both.
 
 ## License
 

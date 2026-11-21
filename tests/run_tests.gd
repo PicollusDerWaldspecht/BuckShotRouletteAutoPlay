@@ -8,9 +8,12 @@ extends SceneTree
 ##  2. Replay tests: every player decision in testdata/playtests/*inputtest*actions*.jsonl
 ##     is replayed in the model (player action + dealer turns) and must reach
 ##     the state the real game showed at the next player decision.
+##  3. Planner tests: scenarios with a known right answer, plus a worst-case
+##     speed check (8 shells, full slots on both sides).
 
 var GM
 var DM
+var Planner
 var _passed := 0
 var _failed := 0
 var _root := ""
@@ -20,10 +23,15 @@ func _init() -> void:
 	_root = get_script().resource_path.get_base_dir().get_base_dir()
 	GM = load(_root.path_join("shared/game_model.gd"))
 	DM = load(_root.path_join("shared/dealer_model.gd"))
+	Planner = load(_root.path_join("shared/planner.gd"))
+	print("== compile check")
+	_compile_check()
 	print("== unit tests")
 	_unit_tests()
 	print("== replay tests")
 	_replay_tests()
+	print("== planner tests")
+	_planner_tests()
 	print("== %d passed, %d failed" % [_passed, _failed])
 	quit(0 if _failed == 0 else 1)
 
@@ -68,6 +76,29 @@ func _describe(outcomes: Array) -> String:
 	for o in outcomes:
 		parts.append("p=%.3f %s %s | %s" % [o["p"], JSON.stringify(GM.comparable(o["state"])), o["state"]["result"], " > ".join(PackedStringArray(o["log"]))])
 	return "\n      " + "\n      ".join(PackedStringArray(parts))
+
+
+# --- compile check ----------------------------------------------------------
+
+## Every script in shared/ and mods/*/ must compile. Skipped: mod_main.gd
+## (extends "shared/..." which only exists inside the mod zip) and scripts
+## that use the ModLoader API (ModLoaderLog / ModLoaderMod cannot be resolved
+## in --script mode); those are checked by loading the mods in the game.
+const COMPILE_SKIP := ["mod_main.gd", "bot_driver.gd"]
+
+func _compile_check() -> void:
+	var paths: Array = []
+	for f in DirAccess.get_files_at(_root.path_join("shared")):
+		if f.ends_with(".gd") and not f in COMPILE_SKIP:
+			paths.append(_root.path_join("shared").path_join(f))
+	for d in DirAccess.get_directories_at(_root.path_join("mods")):
+		var dir: String = _root.path_join("mods").path_join(d)
+		for f in DirAccess.get_files_at(dir):
+			if f.ends_with(".gd") and not f in COMPILE_SKIP:
+				paths.append(dir.path_join(f))
+	for path in paths:
+		var script = load(path)
+		_check("compiles: " + path.trim_prefix(_root + "/"), script != null and script.can_instantiate())
 
 
 # --- unit tests -------------------------------------------------------------
@@ -156,10 +187,10 @@ func _replay_tests() -> void:
 	var files := DirAccess.get_files_at(dir)
 	var found := false
 	for f in files:
-		if f.contains("inputtest") and f.contains("actions") and f.ends_with(".jsonl"):
+		if f.contains("actions") and f.ends_with(".jsonl"):
 			found = true
 			_replay_file(dir.path_join(f))
-	_check("replay data present", found, "no *inputtest*actions*.jsonl in testdata/playtests")
+	_check("replay data present", found, "no *actions*.jsonl in testdata/playtests")
 
 
 func _replay_file(path: String) -> void:
@@ -177,7 +208,9 @@ func _replay_file(path: String) -> void:
 			continue
 		var action := {}
 		var text: String = e["action"]
-		if text.begins_with("use "):
+		if text.contains(", then steal "):
+			action = {"type": "steal", "name": text.get_slice(", then steal ", 1)}
+		elif text.begins_with("use "):
 			action = {"type": "item", "name": text.substr(4)}
 		elif text.begins_with("grab shotgun"):
 			for j in range(i + 1, entries.size()):
@@ -216,3 +249,80 @@ func _replay_file(path: String) -> void:
 			_check(name + " -> " + want_result, ok, _describe(outcomes))
 		checked += 1
 	print("  %s: %d decisions replayed, %d failed" % [path.get_file(), checked, _failed - fails_before])
+
+
+# --- planner tests ----------------------------------------------------------
+
+func _plan(over: Dictionary) -> Dictionary:
+	var planner = Planner.new()
+	return planner.best_action(_state(over))
+
+
+func _act_text(a: Dictionary) -> String:
+	return "%s %s" % [a["type"], a.get("target", a.get("name", ""))]
+
+
+func _alts(r: Dictionary) -> String:
+	var parts: Array = []
+	for alt in r["alternatives"]:
+		parts.append("%s=%.1f" % [_act_text(alt["action"]), alt["value"]])
+	return ", ".join(PackedStringArray(parts))
+
+
+func _planner_tests() -> void:
+	# The beer example from the strategy notes: 1 HP, live-live, beer in hand.
+	# Shooting the dealer now hands him the last (known) live -> death.
+	var r := _plan({"shells": ["live", "live"], "hp_player": 1, "hp_dealer": 2, "max_hp": 2, "items_player": ["beer"]})
+	_check("planner: 1 HP, live-live -> beer first", _act_text(r["action"]) == "item beer", _alts(r))
+
+	# Blank then live, no items: blank on yourself keeps the turn for the live.
+	r = _plan({"shells": ["blank", "live"]})
+	_check("planner: blank-live -> shoot self", _act_text(r["action"]) == "shoot self", _alts(r))
+
+	# Blank-live-live, no items: wasting the blank on the dealer is better. On
+	# yourself you must fire the first live and he knows the last one; on him he
+	# gets the turn without knowing and coin-flips himself a live half the time.
+	r = _plan({"shells": ["blank", "live", "live"]})
+	_check("planner: blank-live-live -> blank at the dealer", _act_text(r["action"]) == "shoot dealer", _alts(r))
+
+	# Live in the chamber: never shoot yourself.
+	r = _plan({"shells": ["live", "blank", "live"]})
+	_check("planner: live -> shoot dealer", _act_text(r["action"]) == "shoot dealer", _alts(r))
+
+	# Saw + handcuffs before two lives: an item first, and it beats shooting at once.
+	r = _plan({"shells": ["live", "live", "blank"], "hp_dealer": 4, "items_player": ["handsaw", "handcuffs"]})
+	var shoot_now := 0.0
+	for alt in r["alternatives"]:
+		if _act_text(alt["action"]) == "shoot dealer":
+			shoot_now = alt["value"]
+	_check("planner: live-live with saw + cuffs -> item first", r["action"]["type"] == "item" and r["value"] > shoot_now, _alts(r))
+
+	# Dealer on 2 HP, live chamber, saw: saw + shot wins the batch now.
+	r = _plan({"shells": ["live", "blank", "blank"], "hp_dealer": 2, "items_player": ["handsaw"]})
+	_check("planner: lethal saw shot", _act_text(r["action"]) == "item handsaw" and r["value"] >= Planner.WIN - 0.1, _alts(r))
+
+	# Expired medicine at 1 HP is never worth the 50 % death.
+	r = _plan({"shells": ["blank", "live", "blank"], "hp_player": 1, "items_player": ["expired medicine"], "endless": true})
+	_check("planner: no medicine at 1 HP", _act_text(r["action"]) != "item expired medicine", _alts(r))
+
+	# No-effect items are not searched; discard only when slots run out.
+	var planner = Planner.new()
+	planner.next_round_items = 4
+	var s := _state({"shells": ["blank"], "items_player": ["magnifying glass", "beer", "beer", "beer", "handcuffs", "handcuffs", "handsaw"]})
+	_check("planner: discard magnifier for slots", planner.discard_for_slots(s).get("name", "") == "magnifying glass", str(planner.discard_for_slots(s)))
+	planner.next_round_items = 1
+	_check("planner: no discard when slots suffice", planner.discard_for_slots(s).is_empty())
+
+	# Worst case speed: 8 shells, 8 items on each side.
+	var big := _state({
+		"shells": ["live", "blank", "live", "blank", "live", "live", "blank", "blank"],
+		"hp_player": 6, "hp_dealer": 6, "max_hp": 6,
+		"items_player": ["handsaw", "handcuffs", "beer", "beer", "cigarettes", "cigarettes", "handsaw", "handcuffs"],
+		"items_dealer": ["handsaw", "magnifying glass", "beer", "cigarettes", "handcuffs", "beer", "magnifying glass", "handsaw"],
+	})
+	planner = Planner.new()
+	var t0 := Time.get_ticks_msec()
+	var big_r: Dictionary = planner.best_action(big)
+	var ms := Time.get_ticks_msec() - t0
+	print("  worst case: %d ms, %d nodes, approximate=%s, best=%s (%.1f)" % [ms, big_r["nodes"], big_r["approximate"], _act_text(big_r["action"]), big_r["value"]])
+	_check("planner: worst case under 3 s", ms < 3000, "%d ms" % ms)

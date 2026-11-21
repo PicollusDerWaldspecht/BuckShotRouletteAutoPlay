@@ -11,6 +11,7 @@
 param(
     [string[]]$Mod,
     [switch]$Install,
+    [switch]$Clean,
     [string]$GameDir = "C:\Program Files (x86)\Steam\steamapps\common\Buckshot Roulette\Buckshot Roulette_windows"
 )
 
@@ -23,9 +24,13 @@ $buildDir = Join-Path $root "build"
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
+# "-Mod A,B" arrives as one string when called via powershell -File.
+if ($Mod) { $Mod = @($Mod | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
 $modDirs = Get-ChildItem $modsSrc -Directory | Where-Object { Test-Path (Join-Path $_.FullName "manifest.json") }
 if ($Mod) { $modDirs = $modDirs | Where-Object { $Mod -contains $_.Name } }
 if (-not $modDirs) { throw "No mods found to build in $modsSrc" }
+$bots = @($modDirs | Where-Object { $_.Name -in @("BuckshotAutoPlay-InputTest", "BuckshotAutoPlay-AutoPlay") })
+if ($Install -and $bots.Count -gt 1) { throw "Install only one bot mod at a time (InputTest or AutoPlay), use -Mod." }
 
 New-Item -ItemType Directory -Force $buildDir | Out-Null
 
@@ -66,5 +71,14 @@ foreach ($dir in $modDirs) {
         New-Item -ItemType Directory -Force $modsDir | Out-Null
         Copy-Item $zipPath $modsDir -Force
         Write-Host "  installed to $modsDir"
+    }
+}
+
+if ($Install -and $Clean) {
+    $modsDir = Join-Path $GameDir "mods"
+    $keep = @($modDirs | ForEach-Object { "$($_.Name).zip" })
+    Get-ChildItem $modsDir -Filter "BuckshotAutoPlay-*.zip" | Where-Object { $keep -notcontains $_.Name } | ForEach-Object {
+        Remove-Item $_.FullName -Force
+        Write-Host "  removed $($_.Name) from $modsDir"
     }
 }

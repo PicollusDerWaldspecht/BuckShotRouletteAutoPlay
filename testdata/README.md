@@ -13,6 +13,10 @@ Recorded game states for checking the dealer model and the AutoPlay logic agains
 
 ## Recordings
 
+### `2026-11-21_autoplay_full-win_actions.jsonl` / `_states.jsonl`
+
+Normal game played by AutoPlay v0.1.0 (Expectimax) from the menu, all 3 batches won without dying, then the ending and back to the menu. 27 player decisions; each search decision has `details` with the expected value, the alternatives, node count and time (max 14 ms). Includes moves the simple rules never make: a blank fired at the dealer when only blanks are left (he wastes his handcuffs), beer to eject a live, magnifier used as a free discard to make room for the next handout.
+
 ### `2026-11-21_inputtest_full-win_actions.jsonl` / `_states.jsonl`
 
 Normal game played by InputTest v0.3.1 from the menu (`-- --autoplay-start`), all 3 batches won, then the ending and back to the menu. Actions log (27 player decisions, replayed by the tests) plus the StateLogger v0.2.2 states of the same run.

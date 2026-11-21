@@ -1,0 +1,19 @@
+{
+	"name": "AutoPlay",
+	"namespace": "BuckshotAutoPlay",
+	"version_number": "0.1.0",
+	"description": "Plays Buckshot Roulette on its own: reads the full game state (shell order, dealer items) and picks every move with an Expectimax search against a model of the dealer. Normal game only for now. F9 pauses / resumes.",
+	"website_url": "",
+	"dependencies": [],
+	"extra": {
+		"godot": {
+			"authors": ["BuckShotRouletteAutoPlay"],
+			"optional_dependencies": [],
+			"load_before": [],
+			"incompatibilities": [],
+			"compatible_mod_loader_version": ["7.0.1"],
+			"compatible_game_version": ["2.2.0"],
+			"config_schema": {}
+		}
+	}
+}

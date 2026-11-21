@@ -79,6 +79,10 @@ func snapshot() -> Dictionary:
 			"items_to_grab": cfg.numberOfItemsToGrab,
 			"using_items": cfg.usingItems,
 		}
+	# Items handed out at the next round (the last round config repeats).
+	if round_array.size() > 0:
+		var nxt = round_array[mini(rm.currentRound + 1, round_array.size() - 1)]
+		s["next_round_items"] = nxt.numberOfItemsToGrab if nxt.usingItems else 0
 	s["shells"] = Array(shells.sequenceArray)
 	s["damage"] = rm.currentShotgunDamage
 	s["sawed"] = rm.barrelSawedOff
@@ -184,6 +188,26 @@ func player_item_nodes() -> Array:
 		if not ("isDealerItem" in indicator) or not ("itemName" in branch):
 			continue
 		if branch.isPlayerSide and not indicator.isDealerItem:
+			result.append({
+				"name": branch.itemName,
+				"node": node,
+				"usable": branch.interactionAllowed and not branch.interactionInvalid,
+			})
+	return result
+
+
+## Dealer items with their nodes, in table order (for stealing with adrenaline).
+func dealer_item_nodes() -> Array:
+	var result: Array = []
+	var parent: Node = items.itemSpawnParent
+	if not is_instance_valid(parent):
+		return result
+	for node in parent.get_children():
+		if node.get_child_count() < 2:
+			continue
+		var indicator: Node = node.get_child(0)
+		var branch: Node = node.get_child(1)
+		if ("isDealerItem" in indicator) and indicator.isDealerItem and ("itemName" in branch):
 			result.append({
 				"name": branch.itemName,
 				"node": node,
