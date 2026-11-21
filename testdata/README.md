@@ -13,6 +13,10 @@ Recorded game states for checking the dealer model and the AutoPlay logic agains
 
 ## Recordings
 
+### `2026-11-21_autoplay-v0.6_don-2cycles_x4_actions.jsonl` / `_states.jsonl`
+
+AutoPlay v0.6.0 (time cost) at 4x with `--autoplay-don-cycles=2`: DoN cycle 1 won (score 47282, after 103 s real time = about 7 minutes of game time), doubled, cycle 2 won, money taken at 94564, ending, menu, 4.1 minutes. No live shot at the dealer while a saw was available and unused. Slowest decision 1.1 s. All 39 decisions replay against the model.
+
 ### `2026-11-21_autoplay-v0.5.1_don-2cycles_x4_actions.jsonl` / `_states.jsonl`
 
 AutoPlay v0.5.1 at 4x with `--autoplay-don-cycles=2`: DoN cycle 1 won (score 39788), doubled, cycle 2 won, money taken at 79576, ending, menu, 4.6 minutes. 14 decisions with adrenaline on the dealer's side (magnifier / phone part of the search, no free discard there); the two free magnifier discards happened without dealer adrenaline. Slowest decision 2.0 s (7 shells, 5 items per side, two adrenaline on the player's side). All 45 decisions replay against the model.
