@@ -9,7 +9,13 @@ Recorded game states for checking the dealer model and the AutoPlay logic agains
 - `"event": "scene"`: scene change (`menu`, `main`, ...). From StateLogger v0.1.1 on, `"reloaded": true` marks a reload of the same scene (after a death).
 - `"event": "state"`: full snapshot with `batch` (0-based), `round`, `endless`, `hp` (`player`, `dealer`, `max`), `round_cfg`, `shells` (index 0 = chamber), `damage`, `sawed`, `cuffs`, `wire_cut`, `dealer_known_shells`, `items` (`player` with `slot` and `usable`, `dealer` in table order = the order the dealer checks them), `phase` and `t_ms` (milliseconds since game start).
 
+`playtests/*inputtest*actions*.jsonl` are InputTest action logs (`user://autoplay/inputtest_actions_<date>T<time>.jsonl`): one line per bot action with `phase`, `action`, `reason` and, for player decisions, the full `state` snapshot. `tests/run_tests.gd` replays these.
+
 ## Recordings
+
+### `2026-11-21_inputtest_full-win_actions.jsonl` / `_states.jsonl`
+
+Normal game played by InputTest v0.3.1 from the menu (`-- --autoplay-start`), all 3 batches won, then the ending and back to the menu. Actions log (27 player decisions, replayed by the tests) plus the StateLogger v0.2.2 states of the same run.
 
 ### `2026-11-21_normal_full-win.jsonl`
 

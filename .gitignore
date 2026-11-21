@@ -1,1 +1,18 @@
+# Build output
 build/
+
+# Never commit game code, game assets or patched game files.
+# The decompiled game and the tools live outside this repository.
+Decompilation/
+*.pck
+*.exe
+*.dll
+*.translation
+*.import
+.godot/
+addons/
+mods-unpacked/
+
+# Logs and user data copied from the game folder by accident
+*.log
+*.shell

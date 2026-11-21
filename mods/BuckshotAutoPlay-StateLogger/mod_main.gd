@@ -1,17 +1,19 @@
 extends Node
-## BuckshotAutoPlay-StateLogger v0.2.1 - optional debugging tool.
+## BuckshotAutoPlay-StateLogger v0.2.2 - optional debugging tool.
 ## Watches the current scene, reads the game state of main.tscn and logs every
 ## change. It does not call or change anything in the game. Use it to record
 ## manual games (e.g. to check the documented dealer logic) or as an
 ## independent observer next to the AutoPlay mod; it is not required by it.
 ##   - Summary lines:  user://logs/modloader.log  (tag BuckshotAutoPlay-StateLogger)
-##   - Full states:    user://autoplay/state_log.jsonl  (one JSON object per line)
+##   - Full states:    user://autoplay/state_log_<date>T<time>.jsonl  (one JSON object per line)
 ##   - F8: write the current full state to the ModLoader log.
 
 const MOD_ID := "BuckshotAutoPlay-StateLogger"
 const LOG_NAME := "BuckshotAutoPlay-StateLogger"
-const VERSION := "0.2.1"
-const STATE_LOG_PATH := "user://autoplay/state_log.jsonl"
+const VERSION := "0.2.2"
+# One file per game launch, so a new launch never overwrites an older run.
+const STATE_LOG_PATTERN := "user://autoplay/state_log_%s.jsonl"
+var _state_log_path := ""
 const POLL_INTERVAL_MS := 100
 
 var _reader
@@ -32,8 +34,9 @@ func _ready() -> void:
 	var dir := ModLoaderMod.get_unpacked_dir().path_join(MOD_ID)
 	_reader = load(dir.path_join("shared/state_reader.gd")).new()
 	DirAccess.make_dir_recursive_absolute("user://autoplay")
-	_log_file = FileAccess.open(STATE_LOG_PATH, FileAccess.WRITE)
-	ModLoaderLog.info("Ready. Full states go to %s" % ProjectSettings.globalize_path(STATE_LOG_PATH), LOG_NAME)
+	_state_log_path = STATE_LOG_PATTERN % Time.get_datetime_string_from_system().replace(":", "-")
+	_log_file = FileAccess.open(_state_log_path, FileAccess.WRITE)
+	ModLoaderLog.info("Ready. Full states go to %s" % ProjectSettings.globalize_path(_state_log_path), LOG_NAME)
 
 
 func _process(_delta: float) -> void:

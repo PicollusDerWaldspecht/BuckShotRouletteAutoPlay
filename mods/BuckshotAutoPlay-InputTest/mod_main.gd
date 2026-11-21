@@ -1,5 +1,5 @@
 extends Node
-## BuckshotAutoPlay-InputTest v0.3.0 - debug mod.
+## BuckshotAutoPlay-InputTest v0.3.1 - debug mod.
 ## Checks that the game can be controlled from a mod: plays a normal game with
 ## the simple rules in simple_policy.gd by calling the game's own functions
 ## (same gates as the UI, no fake mouse input).
@@ -13,14 +13,16 @@ extends Node
 ## language, otherwise formatted texts break (Notion page 11).
 ##   - F9: pause / resume the bot
 ##   - Actions: user://logs/modloader.log (tag BuckshotAutoPlay-InputTest)
-##              user://autoplay/inputtest_actions.jsonl
+##              user://autoplay/inputtest_actions_<date>T<time>.jsonl
 
 const MOD_ID := "BuckshotAutoPlay-InputTest"
 const LOG_NAME := "BuckshotAutoPlay-InputTest"
-const VERSION := "0.3.0"
+const VERSION := "0.3.1"
 const AUTO_START_ARG := "--autoplay-start"
 const MENU_SETTLE_MS := 1500          # wait in the menu before pressing Start
-const ACTION_LOG_PATH := "user://autoplay/inputtest_actions.jsonl"
+# One file per game launch, so a new launch never overwrites an older run.
+const ACTION_LOG_PATTERN := "user://autoplay/inputtest_actions_%s.jsonl"
+var _action_log_path := ""
 const POLL_INTERVAL_MS := 100
 const SETTLE_MS := 400                # wait after a phase starts before acting
 const SHOOT_CHOICE_SETTLE_MS := 800   # let the grab-shotgun animation finish
@@ -53,10 +55,11 @@ func _ready() -> void:
 	_reader = load(dir.path_join("shared/state_reader.gd")).new()
 	_policy = load(dir.path_join("simple_policy.gd"))
 	DirAccess.make_dir_recursive_absolute("user://autoplay")
-	_log_file = FileAccess.open(ACTION_LOG_PATH, FileAccess.WRITE)
+	_action_log_path = ACTION_LOG_PATTERN % Time.get_datetime_string_from_system().replace(":", "-")
+	_log_file = FileAccess.open(_action_log_path, FileAccess.WRITE)
 	_auto_start = AUTO_START_ARG in OS.get_cmdline_user_args()
 	ModLoaderLog.info("Ready. Actions go to %s%s" % [
-		ProjectSettings.globalize_path(ACTION_LOG_PATH),
+		ProjectSettings.globalize_path(_action_log_path),
 		" | auto start from menu: on" if _auto_start else "",
 	], LOG_NAME)
 
