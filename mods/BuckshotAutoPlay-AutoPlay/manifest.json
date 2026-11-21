@@ -1,7 +1,7 @@
 {
 	"name": "AutoPlay",
 	"namespace": "BuckshotAutoPlay",
-	"version_number": "0.6.1",
+	"version_number": "0.6.2",
 	"description": "Plays Buckshot Roulette on its own: reads the full game state (shell order, dealer items) and picks every move with an Expectimax search against a model of the dealer. Normal game only for now. F9 pauses / resumes.",
 	"website_url": "",
 	"dependencies": [],

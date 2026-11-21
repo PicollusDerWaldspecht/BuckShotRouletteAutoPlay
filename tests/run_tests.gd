@@ -417,6 +417,32 @@ func _planner_tests() -> void:
 	print("  worst case: %d ms, %d nodes, approximate=%s, best=%s (%.1f)" % [ms, big_r["nodes"], big_r["approximate"], _act_text(big_r["action"]), big_r["value"]])
 	_check("planner: worst case under 3 s", ms < 3000, "%d ms" % ms)
 
+	# Node budget (1-million run, v0.6.1): two decisions where the budget ran
+	# out. The old global budget starved the late root actions (scored as a
+	# round end, ~250 instead of ~999) and picked shoot self / burner phone; the
+	# exact search (100k / 50k nodes, 11 s / 5.5 s) picks the handcuffs. With a
+	# fair share per root action and a shots-only lower bound past the budget,
+	# 20000 nodes are enough for the exact choice.
+	var log_path := _root.path_join("testdata/playtests/2026-11-21_autoplay-v0.6.1_don-target1M_x4_actions.jsonl")
+	var budget_cases := {515060: 999.36, 521150: 999.46}
+	var lf := FileAccess.open(log_path, FileAccess.READ)
+	while lf != null and not lf.eof_reached():
+		var line := lf.get_line().strip_edges()
+		if line == "":
+			continue
+		var e: Dictionary = JSON.parse_string(line)
+		if not budget_cases.has(int(e["t_ms"])):
+			continue
+		planner = Planner.new()
+		planner.next_round_items = int(e["state"]["next_round_items"])
+		var t_b := Time.get_ticks_msec()
+		var rb: Dictionary = planner.best_action(GM.from_snapshot(e["state"]))
+		var ms_b := Time.get_ticks_msec() - t_b
+		_check("planner: budget case t=%d picks the exact best (handcuffs)" % int(e["t_ms"]),
+			_act_text(rb["action"]) == "item handcuffs" and absf(rb["value"] - budget_cases[int(e["t_ms"])]) < 0.05,
+			"%d ms | %s" % [ms_b, _alts(rb)])
+		_check("planner: budget case t=%d under 4 s" % int(e["t_ms"]), ms_b < 4000, "%d ms" % ms_b)
+
 	# Worst case with dealer adrenaline: magnifier / phone are searched as well.
 	var big_steal := _state({
 		"shells": ["live", "blank", "live", "blank", "live", "live", "blank", "blank"],

@@ -4,8 +4,11 @@ extends RefCounted
 ## Player nodes take the best action, chance nodes average over the outcomes
 ## of GameModel (medicine) and DealerModel (coin flips, medicine, phone). The
 ## search runs until the round ends; round ends are scored by evaluate().
-## Identical states are cached. If the node budget runs out, remaining states
-## are scored by evaluate() as well (the result is then approximate).
+## Identical states are cached. Node budget (max_nodes): every root action gets
+## a fair share of what is left, so late actions are not starved. A state past
+## the budget is not scored as a round end but by the rest of the round played
+## with shots only (still against the full dealer model) - a lower bound of its
+## true value, since shooting is always possible (the result is then approximate).
 ##
 ## Magnifying glass and burner phone give the bot nothing it does not already
 ## know, so the search ignores them; they are only used as free discards to
@@ -98,15 +101,25 @@ var next_round_items := 0
 
 var nodes := 0
 var _memo := {}
+var _limit := 0           # node limit of the root action being searched
+var _shot_memo := {}
+var _shot_nodes := 0
+var _cut := false         # some state was past its budget
 
 
 ## Returns {"action", "value", "alternatives": [{"action", "value"}], "nodes", "approximate"}.
 func best_action(state: Dictionary) -> Dictionary:
 	_memo = {}
+	_shot_memo = {}
 	nodes = 0
+	_shot_nodes = 0
+	_cut = false
 	var results: Array = []
-	for a in search_actions(state):
-		results.append({"action": a, "value": _action_value(state, a)})
+	var actions := search_actions(state)
+	for i in range(actions.size()):
+		# Fair share of the remaining budget for this root action.
+		_limit = nodes + maxi(1, (max_nodes - nodes) / (actions.size() - i))
+		results.append({"action": actions[i], "value": _action_value(state, actions[i])})
 	# On equal value: the saw on a live chamber first (the damage is dealt now
 	# instead of later - same expected time, but the dealer may die sooner when
 	# luck helps), then the earlier action (shots come first).
@@ -124,7 +137,7 @@ func best_action(state: Dictionary) -> Dictionary:
 		"value": results[best_i]["value"],
 		"alternatives": ordered,
 		"nodes": nodes,
-		"approximate": nodes >= max_nodes,
+		"approximate": _cut,
 	}
 
 
@@ -146,12 +159,12 @@ func search_actions(state: Dictionary) -> Array:
 	return actions
 
 
-func _action_value(state: Dictionary, action: Dictionary) -> float:
+func _action_value(state: Dictionary, action: Dictionary, shots_only := false) -> float:
 	var timed := objective == "value"
 	var total: float = -weights["time"] * action_seconds(action) if timed else 0.0
 	for o in GM.apply_player_action(state, action):
 		for r in DM.resolve(o["state"]):
-			var v: float = _value(r["state"])
+			var v: float = _shot_value(r["state"]) if shots_only else _value(r["state"])
 			if timed:
 				v -= weights["time"] * dealer_seconds(r["log"])
 			total += o["p"] * r["p"] * v
@@ -188,13 +201,34 @@ func _value(s: Dictionary) -> float:
 		return _memo[key]
 	nodes += 1
 	var best: float
-	if nodes > max_nodes:
-		best = evaluate(s)
+	if nodes > _limit:
+		_cut = true
+		best = _shot_value(s)
 	else:
 		best = -INF
 		for a in search_actions(s):
 			best = maxf(best, _action_value(s, a))
 	_memo[key] = best
+	return best
+
+
+## Value of the rest of the round when the player only shoots (lower bound,
+## used past the node budget). Has its own cache and cap; past the cap the
+## round end heuristic is used.
+func _shot_value(s: Dictionary) -> float:
+	if s["result"] != "":
+		return terminal(s)
+	var key := state_key(s)
+	if _shot_memo.has(key):
+		return _shot_memo[key]
+	_shot_nodes += 1
+	var best: float
+	if _shot_nodes > max_nodes * 4:
+		best = evaluate(s)
+	else:
+		best = maxf(_action_value(s, {"type": "shoot", "target": "self"}, true),
+			_action_value(s, {"type": "shoot", "target": "dealer"}, true))
+	_shot_memo[key] = best
 	return best
 
 
@@ -262,14 +296,16 @@ static func dealer_can_steal(s: Dictionary) -> bool:
 	return GM.ITEM_ADRENALINE in s["items_dealer"]
 
 
-static func state_key(s: Dictionary) -> String:
+## Memo key: an Array compared by value (much cheaper than a JSON string).
+## The inner arrays are copies, so later changes to the state cannot alter it.
+static func state_key(s: Dictionary) -> Array:
 	var p: Array = s["items_player"].duplicate()
 	# The order matters only for what the dealer steals with adrenaline.
 	if not dealer_can_steal(s):
 		p.sort()
-	return JSON.stringify([s["shells"], s["hp_player"], s["hp_dealer"], p, s["items_dealer"],
+	return [s["shells"].duplicate(), s["hp_player"], s["hp_dealer"], p, s["items_dealer"].duplicate(),
 		s["player_cuffed"], s["player_breaks_next"], s["dealer_cuffed"], s["dealer_breaks_next"],
-		s["sawed"], s["wire_player"], s["wire_dealer"], s["dealer_known"]])
+		s["sawed"], s["wire_player"], s["wire_dealer"], s["dealer_known"].duplicate()]
 
 
 ## Free discard: if the next handout will not fit, use a no-effect item

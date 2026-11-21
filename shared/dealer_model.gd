@@ -226,7 +226,8 @@ static func _merge(outcomes: Array) -> Array:
 	var order: Array = []
 	for o in outcomes:
 		var s: Dictionary = o["state"]
-		var key := JSON.stringify([GM.comparable(s), s["turn"], s["result"], s["player_breaks_next"], s["dealer_breaks_next"], s["dealer_known"]])
+		# Player items in table order: with adrenaline the dealer steals by order.
+		var key: Array = [GM.comparable(s), s["items_player"].duplicate(), s["turn"], s["result"], s["player_breaks_next"], s["dealer_breaks_next"], s["dealer_known"].duplicate()]
 		if by_key.has(key):
 			by_key[key]["p"] += o["p"]
 		else:
