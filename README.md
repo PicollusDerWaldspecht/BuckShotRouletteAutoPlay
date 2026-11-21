@@ -10,8 +10,8 @@
 
 | Mod | Status | What it does |
 |---|---|---|
-| `BuckshotAutoPlay-AutoPlay` | v0.2.1 | The bot. Reads the full game state and picks every move with an Expectimax search against a model of the dealer. Normal game only for now (Double or Nothing is declined). |
-| `BuckshotAutoPlay-InputTest` | v0.5.0 | Debug mod: plays with a simple rule set, to check that the game can be controlled from a mod. Not the real strategy. |
+| `BuckshotAutoPlay-AutoPlay` | v0.2.2 | The bot. Reads the full game state and picks every move with an Expectimax search against a model of the dealer. Normal game only for now (Double or Nothing is declined). |
+| `BuckshotAutoPlay-InputTest` | v0.5.1 | Debug mod: plays with a simple rule set, to check that the game can be controlled from a mod. Not the real strategy. |
 | `BuckshotAutoPlay-StateLogger` | v0.2.2 | Optional debugging tool: read-only logger for the game state. Changes nothing in the game. Useful to record manual games, e.g. to check the documented dealer logic. |
 
 **AutoPlay and InputTest are both bots: install only one of them at a time** (the build script refuses to install both). The StateLogger can run next to either.
@@ -29,6 +29,9 @@ Both use the shared driver `shared/bot_driver.gd`; only the decision rule differ
   ```
 - Do not launch `res://scenes/main.tscn` directly: only the menu sets the game language, so formatted texts (shell count, "NAME WINS!") break.
 - Faster: add `--autoplay-speed=3` (1 to 8), e.g. `"Buckshot Roulette.exe" -- --autoplay-start --autoplay-speed=3`, or press **F10** in game to toggle between normal speed and the chosen speed (3 if none was given). A full game takes about 3.5 minutes at 3x instead of about 10.
+- Death and true death are handled: after a death the bot plays the revival (bathroom, doors) again; in heaven (true death in the final showdown) it opens the door and presses Retry.
+- Edge-case test runs: `--autoplay-test=die-once,die-final` makes the bot shoot itself until it dies, once in batch 1 (death + revival) and/or once in batch 3 (true death -> heaven -> retry); it plays normally otherwise.
+- A watchdog logs a warning if the game accepts no input for 2 minutes (scaled by the speed).
 - **F9** pauses / resumes the bot.
 - Actions go to `modloader.log` and to `%APPDATA%\Godot\app_userdata\Buckshot Roulette\autoplay\<autoplay|inputtest>_actions_<date>T<time>.jsonl` (one file per game launch). AutoPlay logs every decision with its expected value and the values of the alternatives.
 

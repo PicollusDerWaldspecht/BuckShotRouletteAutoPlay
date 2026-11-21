@@ -13,6 +13,10 @@ Recorded game states for checking the dealer model and the AutoPlay logic agains
 
 ## Recordings
 
+### `2026-11-21_autoplay-v0.2.2_x3_deaths_actions.jsonl` / `_states.jsonl`
+
+Edge-case run of AutoPlay v0.2.2 at 3x with `--autoplay-test=die-once,die-final`: forced death in batch 1 (main.tscn reload, revival, doors), normal play, forced true death in batch 3 (heaven: door, Retry), batch 3 again won, ending, back to the menu. 5.7 minutes, no errors, no watchdog warnings. The replay tests check that both deaths are predicted (`player_dead`).
+
 ### `2026-11-21_autoplay-v0.2_x3_full-win_actions.jsonl` / `_states.jsonl`
 
 AutoPlay v0.2.0 at 3x speed (`--autoplay-speed=3`) from the menu: all 3 batches won without dying in 3.5 minutes. New slot handling: magnifier discarded at the first own turn of a round (8 shells left) so the next handout fits; no item lost to full slots (the only empty grab is the spook event).

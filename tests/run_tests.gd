@@ -33,6 +33,8 @@ func _init() -> void:
 	print("== planner tests")
 	_planner_tests()
 	_planner_tie_tests()
+	print("== edge cases")
+	_edge_case_tests()
 	print("== %d passed, %d failed" % [_passed, _failed])
 	quit(0 if _failed == 0 else 1)
 
@@ -243,11 +245,17 @@ func _replay_file(path: String) -> void:
 					ok = true
 			_check(name, ok, "\n    want %s%s" % [JSON.stringify(want), _describe(outcomes)])
 		else:
-			var want_result := "dealer_dead" if nxt["batch"] != d["state"]["batch"] else "round_over"
+			# Next decision is in a new round: the shotgun ran empty, the batch was
+			# won, or the player died (same batch starts over at round 0, full HP).
+			var wanted: Array = ["round_over"]
+			if nxt["batch"] != d["state"]["batch"]:
+				wanted = ["dealer_dead"]
+			elif nxt["round"] == 0 and nxt["hp"]["player"] == nxt["hp"]["max"]:
+				wanted = ["round_over", "player_dead"]
 			for o in outcomes:
-				if o["state"]["result"] == want_result:
+				if o["state"]["result"] in wanted:
 					ok = true
-			_check(name + " -> " + want_result, ok, _describe(outcomes))
+			_check(name + " -> " + "/".join(PackedStringArray(wanted)), ok, _describe(outcomes))
 		checked += 1
 	print("  %s: %d decisions replayed, %d failed" % [path.get_file(), checked, _failed - fails_before])
 
@@ -379,3 +387,71 @@ func _planner_tie_tests() -> void:
 	# Dealer on 1 HP, live in the chamber: just shoot, no saw.
 	r = _plan({"shells": ["live", "blank"], "hp_dealer": 1, "items_player": ["handsaw", "cigarettes"]})
 	_check("planner: lethal shot without wasting the saw", _act_text(r["action"]) == "shoot dealer", _alts(r))
+
+
+# --- edge cases ---------------------------------------------------------------
+
+func _edge_case_tests() -> void:
+	# Dealer cuffs the player: the player skips exactly one turn.
+	var s := _state({"shells": ["blank", "blank", "live", "blank"], "items_dealer": ["handcuffs"], "turn": "dealer"})
+	var out: Array = DM.resolve(s)
+	var all_ok := true
+	for o in out:
+		var e: Dictionary = o["state"]
+		if e["result"] == "" and not (e["turn"] == "player" and not e["player_cuffed"]):
+			all_ok = false
+	_check("edge: cuffed player skips one turn, then plays free", all_ok and _total_p(out) > 0.999, _describe(out))
+
+	# Cuffs never carry over into the next round.
+	s = _state({"shells": ["live"], "player_cuffed": true, "player_breaks_next": true, "dealer_cuffed": true})
+	var st: Dictionary = GM.apply_player_action(s, {"type": "shoot", "target": "dealer"})[0]["state"]
+	_check("edge: round end clears all cuffs", st["result"] == "round_over" and not st["player_cuffed"] and not st["dealer_cuffed"])
+
+	# Beer on the last shell ends the round at once.
+	s = _state({"shells": ["live"], "items_player": ["beer"]})
+	st = GM.apply_player_action(s, {"type": "item", "name": "beer"})[0]["state"]
+	_check("edge: beer on the last shell ends the round", st["result"] == "round_over" and st["shells"].is_empty())
+
+	# Dealer kills himself with a live on his own coin flip.
+	s = _state({"shells": ["live", "blank"], "hp_dealer": 1, "turn": "dealer"})
+	out = DM.resolve(s)
+	var dealer_dead := 0.0
+	for o in out:
+		if o["state"]["result"] == "dealer_dead":
+			dealer_dead += o["p"]
+	_check("edge: dealer coin-flips himself dead half the time", absf(dealer_dead - 0.5) < 0.0001, _describe(out))
+
+	# Final showdown: the player's wire is cut too, and then he cannot heal.
+	s = _state({"shells": ["live", "blank", "blank"], "hp_player": 3, "max_hp": 6, "final_showdown": true, "turn": "dealer"})
+	out = DM.resolve(s)
+	var wire_seen := false
+	for o in out:
+		if o["state"]["wire_player"]:
+			wire_seen = o["state"]["hp_player"] == 1
+	_check("edge: player wire cut at <= 2 HP, HP set to 1", wire_seen, _describe(out))
+
+	# Dealer with a saw and the last (known) live: saw first, 2 damage.
+	s = _state({"shells": ["live"], "hp_player": 3, "items_dealer": ["handsaw"], "turn": "dealer"})
+	out = DM.resolve(s)
+	_check("edge: dealer saws before a known live", out.size() == 1 and out[0]["state"]["hp_player"] == 1 and out[0]["state"]["items_dealer"].is_empty(), _describe(out))
+
+	# Inverter turns a blank into a live: dealer on 1 HP, only blanks left.
+	# (With [blank, live] the blank on yourself + live at the dealer is better.)
+	s = _state({"shells": ["blank", "blank"], "hp_dealer": 1, "items_player": ["inverter"], "endless": true})
+	var r := _plan(s)
+	_check("edge: inverter gives a certain win with only blanks left", r["value"] >= Planner.WIN - 1.0 and _act_text(r["action"]) != "shoot dealer", _alts(r))
+
+	# Adrenaline: steal the dealer's saw on a live chamber with the dealer on 2 HP.
+	s = _state({"shells": ["live", "blank"], "hp_dealer": 2, "items_player": ["adrenaline"], "items_dealer": ["handsaw"], "endless": true})
+	r = _plan(s)
+	_check("edge: steal the dealer's saw for a lethal shot", _act_text(r["action"]) == "steal handsaw" and r["value"] >= Planner.WIN - 1.0, _alts(r))
+
+	# Dealer adrenaline: he steals the player's saw when he knows a live.
+	s = _state({"shells": ["live"], "hp_player": 3, "items_dealer": ["adrenaline"], "items_player": ["handsaw"], "turn": "dealer", "endless": true})
+	out = DM.resolve(s)
+	_check("edge: dealer steals the player's saw", out.size() == 1 and out[0]["state"]["hp_player"] == 1 and out[0]["state"]["items_player"].is_empty(), _describe(out))
+
+	# Planner on 1 HP in the final showdown: never shoots itself with a live.
+	s = _state({"shells": ["live", "blank"], "hp_player": 1, "hp_dealer": 3, "max_hp": 6, "final_showdown": true, "wire_player": true})
+	r = _plan(s)
+	_check("edge: 1 HP, wire cut, live chamber -> shoot the dealer", _act_text(r["action"]) == "shoot dealer", _alts(r))
