@@ -14,6 +14,11 @@ extends RefCounted
 ## decides what he steals), so then the search includes them and decides itself
 ## whether and when to use them.
 ##
+## Time: every action costs its game time (weights.time per second, player
+## and dealer actions, durations measured in the recorded games). Among equally
+## safe lines the faster one wins, e.g. the saw before a live shot that wins the
+## batch anyway, and no-op items (cigarettes at full HP) are left alone.
+##
 ## Items: each further copy of the same item counts less (item_decay). The
 ## next handout is part of the score: every item that will fit is worth what an
 ## average draw from the current pool is worth (uniform over item types below
@@ -37,10 +42,11 @@ var weights := {
 	"dealer_items": -0.6,     # dealer items count against us, but he uses them badly
 	"item_decay": 0.6,        # value factor for every further copy of an item
 	"next_handout": 1.5,      # weight of the expected value of the next handout (tuned, was 1.0)
-	# Small cost per item use. Breaks ties towards the path with fewer items:
-	# with a certain win every path is worth WIN, and without it the search
-	# would use no-op items (e.g. cigarettes at full HP) on the way.
-	"item_use": 0.1,
+	# Cost per second of game time (player and dealer actions, see
+	# ACTION_SECONDS). Replaces the old item_use tie-break (0.1 per item):
+	# with a certain win every path is worth WIN, so the fastest one wins
+	# instead of the one with the fewest items (which often skipped the saw).
+	"time": 0.02,
 	# Item prognosis for the dealer: his next handout (same count, his own pool
 	# and free slots) counts against us like the items he already holds.
 	# 0 = off (v0.3.0 behaviour). Checked on fresh seeds 31 and 41 (400 attempts):
@@ -61,6 +67,15 @@ const ITEM_MAX_NORMAL := {
 const ITEM_MAX_DON := {
 	GM.ITEM_HANDSAW: 3, GM.ITEM_MAGNIFIER: 3, GM.ITEM_BEER: 2, GM.ITEM_CIGARETTES: 1, GM.ITEM_HANDCUFFS: 1,
 	GM.ITEM_MEDICINE: 1, GM.ITEM_PHONE: 1, GM.ITEM_ADRENALINE: 2, GM.ITEM_INVERTER: 8,
+}
+## Game seconds per action, measured in the recorded games
+## (testdata/playtests, decision to next decision, divided out by time_scale).
+const SHOT_SECONDS := 10.5          # any shot, player or dealer
+const DEALER_ITEM_SECONDS := 6.0    # one dealer item
+const ITEM_SECONDS := {
+	GM.ITEM_BEER: 7.5, GM.ITEM_CIGARETTES: 6.8, GM.ITEM_HANDCUFFS: 6.0, GM.ITEM_HANDSAW: 6.3,
+	GM.ITEM_INVERTER: 5.2, GM.ITEM_MAGNIFIER: 6.6, GM.ITEM_PHONE: 8.0, GM.ITEM_MEDICINE: 7.0,
+	GM.ITEM_ADRENALINE: 7.5,
 }
 ## Value of keeping an item for later rounds.
 var item_values := {
@@ -92,10 +107,13 @@ func best_action(state: Dictionary) -> Dictionary:
 	var results: Array = []
 	for a in search_actions(state):
 		results.append({"action": a, "value": _action_value(state, a)})
-	# Stable: on equal value the earlier action wins (shots come first).
+	# On equal value: the saw on a live chamber first (the damage is dealt now
+	# instead of later - same expected time, but the dealer may die sooner when
+	# luck helps), then the earlier action (shots come first).
 	var best_i := 0
 	for i in range(1, results.size()):
-		if results[i]["value"] > results[best_i]["value"] + 0.0001:
+		var d: float = results[i]["value"] - results[best_i]["value"]
+		if d > 0.0001 or (d > -0.0001 and _tie_rank(state, results[i]["action"]) < _tie_rank(state, results[best_i]["action"])):
 			best_i = i
 	var ordered: Array = [results[best_i]]
 	for i in range(results.size()):
@@ -108,6 +126,12 @@ func best_action(state: Dictionary) -> Dictionary:
 		"nodes": nodes,
 		"approximate": nodes >= max_nodes,
 	}
+
+
+static func _tie_rank(state: Dictionary, action: Dictionary) -> int:
+	if action["type"] == "item" and action["name"] == GM.ITEM_HANDSAW and not state["shells"].is_empty() and state["shells"][0] == GM.LIVE:
+		return 0
+	return 1 if action["type"] == "shoot" else 2
 
 
 ## Actions the search considers (all legal ones except no-effect items, unless
@@ -123,11 +147,37 @@ func search_actions(state: Dictionary) -> Array:
 
 
 func _action_value(state: Dictionary, action: Dictionary) -> float:
-	var total: float = -weights["item_use"] if action["type"] != "shoot" and objective == "value" else 0.0
+	var timed := objective == "value"
+	var total: float = -weights["time"] * action_seconds(action) if timed else 0.0
 	for o in GM.apply_player_action(state, action):
 		for r in DM.resolve(o["state"]):
-			total += o["p"] * r["p"] * _value(r["state"])
+			var v: float = _value(r["state"])
+			if timed:
+				v -= weights["time"] * dealer_seconds(r["log"])
+			total += o["p"] * r["p"] * v
 	return total
+
+
+## Game seconds of one player action (a steal = adrenaline + the stolen item).
+static func action_seconds(action: Dictionary) -> float:
+	match action["type"]:
+		"shoot":
+			return SHOT_SECONDS
+		"steal":
+			return ITEM_SECONDS[GM.ITEM_ADRENALINE] + ITEM_SECONDS.get(action["name"], DEALER_ITEM_SECONDS)
+	return ITEM_SECONDS.get(action["name"], DEALER_ITEM_SECONDS)
+
+
+## Game seconds of a dealer turn, from the DealerModel log of one outcome.
+static func dealer_seconds(log: Array) -> float:
+	var t := 0.0
+	for line in log:
+		var l: String = line
+		if l.contains("shoots"):
+			t += SHOT_SECONDS
+		elif l.begins_with("dealer uses") or l.begins_with("dealer steals"):
+			t += DEALER_ITEM_SECONDS
+	return t
 
 
 func _value(s: Dictionary) -> float:

@@ -96,7 +96,7 @@ func _format(m: Dictionary) -> String:
 	var parts := PackedStringArray()
 	for b in m["batches"]:
 		var bm: Dictionary = m["per_batch"][b]
-		parts.append("batch %d: %5.1f %% win, dmg %.2f, 1HP %.2f, lost %.2f" % [b + 1, bm["win"] * 100.0, bm["damage"], bm["one_hp"], bm["lost"]])
+		parts.append("batch %d: %5.1f %% win, dmg %.2f, 1HP %.2f, lost %.2f, %.0f s" % [b + 1, bm["win"] * 100.0, bm["damage"], bm["one_hp"], bm["lost"], bm["seconds"]])
 	return "%s | all without dying %5.1f %% | SCORE %.2f" % [" | ".join(parts), m["all_win"] * 100.0, m["score"]]
 
 
@@ -107,7 +107,7 @@ func _run(policy: String, overrides: Dictionary, batches: Array, attempts: int, 
 	var all_win := 1.0
 	var score := 0.0
 	for b in batches:
-		var sums := {"win": 0.0, "damage": 0.0, "one_hp": 0.0, "lost": 0.0}
+		var sums := {"win": 0.0, "damage": 0.0, "one_hp": 0.0, "lost": 0.0, "seconds": 0.0}
 		for i in range(attempts):
 			rng.seed = seed * 100003 + b * 1009 + i
 			var res := _play_batch(b, policy, overrides)
@@ -115,6 +115,7 @@ func _run(policy: String, overrides: Dictionary, batches: Array, attempts: int, 
 			sums["damage"] += res["damage"]
 			sums["one_hp"] += res["one_hp"]
 			sums["lost"] += res["lost"]
+			sums["seconds"] += res["seconds"]
 		for k in sums:
 			sums[k] /= attempts
 		per_batch[b] = sums
@@ -149,8 +150,8 @@ func _don_compare(attempts: int, seed: int, overrides: Dictionary) -> void:
 		var surv := PackedStringArray()
 		for n in [1, 2, 3, 5, 10]:
 			surv.append("%d: %.1f %%" % [n, pow(m["cycle_win"], n) * 100.0])
-		print("  %-8s | cycle won %5.1f %% | batch win %5.1f %% | dmg/batch %.2f | item uses/cycle %.1f | lost/cycle %.2f | survive N cycles %s | SCORE %.2f | %d ms" % [
-			policy, m["cycle_win"] * 100.0, m["batch_win"] * 100.0, m["damage"], m["item_uses"], m["lost"], ", ".join(surv), m["score"], Time.get_ticks_msec() - t0])
+		print("  %-8s | cycle won %5.1f %% | batch win %5.1f %% | dmg/batch %.2f | item uses/cycle %.1f | lost/cycle %.2f | game time/won cycle %.0f s | survive N cycles %s | SCORE %.2f | %d ms" % [
+			policy, m["cycle_win"] * 100.0, m["batch_win"] * 100.0, m["damage"], m["item_uses"], m["lost"], m["seconds"], ", ".join(surv), m["score"], Time.get_ticks_msec() - t0])
 
 
 ## Plays `attempts` DoN cycles. All 3 batch configs of a cycle are drawn first,
@@ -161,31 +162,38 @@ func _run_don(policy: String, overrides: Dictionary, attempts: int, seed: int) -
 	var batches_played := 0
 	var damage := 0.0
 	var item_uses := 0.0
+	var seconds := 0.0
+	var won_seconds := 0.0
 	var lost := 0.0
 	var one_hp := 0.0
 	for i in range(attempts):
 		rng.seed = seed * 100003 + i
 		var cfgs: Array = [_don_batch(), _don_batch(), _don_batch()]
 		var won_all := true
+		var cycle_seconds := 0.0
 		for b in range(3):
 			var res := _play_batch(b, policy, overrides, cfgs[b])
 			batches_played += 1
 			damage += res["damage"]
 			item_uses += res["item_uses"]
+			cycle_seconds += res["seconds"]
 			lost += res["lost"]
 			one_hp += res["one_hp"]
 			if not res["won"]:
 				won_all = false
 				break
 			batches_won += 1
+		seconds += cycle_seconds
 		if won_all:
 			cycles_won += 1
+			won_seconds += cycle_seconds
 	var deaths: float = attempts - cycles_won
 	return {
 		"cycle_win": float(cycles_won) / attempts,
 		"batch_win": float(batches_won) / batches_played,
 		"damage": damage / batches_played,
 		"item_uses": item_uses / attempts,
+		"seconds": won_seconds / maxi(1, cycles_won),
 		"lost": lost / attempts,
 		"score": (50.0 * deaths + damage + 5.0 * one_hp + 2.0 * lost) / attempts,
 	}
@@ -340,7 +348,7 @@ func _play_batch(b: int, policy: String, overrides: Dictionary, cfg := {}) -> Di
 	var wire_p := false
 	var wire_d := false
 	var round_i := 0
-	var res := {"won": false, "damage": 0, "one_hp": 0, "lost": 0, "item_uses": 0}
+	var res := {"won": false, "damage": 0, "one_hp": 0, "lost": 0, "item_uses": 0, "seconds": 0.0}
 	for n in range(MAX_ROUNDS):
 		var rcfg: Array = batch["rounds"][mini(round_i, 4)]
 		var no_saw: bool = round_i == 0 and batch["hp"] == 2
@@ -373,6 +381,7 @@ func _play_batch(b: int, policy: String, overrides: Dictionary, cfg := {}) -> Di
 			res["round"] = round_i
 		res["damage"] += played["damage"]
 		res["item_uses"] += played["item_uses"]
+		res["seconds"] += played["seconds"]
 		if s["result"] == "dealer_dead":
 			res["won"] = true
 			return res
@@ -396,6 +405,7 @@ func _play_round(s: Dictionary, policy: String, next_items: int, overrides: Dict
 	planner.next_round_items = next_items
 	var damage := 0
 	var item_uses := 0
+	var seconds := 0.0
 	var trace: Array = []
 	for step in range(200):
 		if s["result"] != "":
@@ -403,6 +413,7 @@ func _play_round(s: Dictionary, policy: String, next_items: int, overrides: Dict
 		var before: int = s["hp_player"]
 		if s["turn"] == "dealer":
 			var o: Dictionary = _sample_o(DM.resolve(s))
+			seconds += Planner.dealer_seconds(o["log"])
 			if _record:
 				trace.append({"kind": "dealer", "p": o["p"], "log": o["log"]})
 			s = o["state"]
@@ -410,6 +421,7 @@ func _play_round(s: Dictionary, policy: String, next_items: int, overrides: Dict
 			var action: Dictionary = _simple(s) if policy == "simple" else _planned(planner, s)
 			if action["type"] != "shoot":
 				item_uses += 1
+			seconds += Planner.action_seconds(action)
 			if _record:
 				trace.append({"kind": "player", "state": GM.copy(s), "action": action, "value": _last_value})
 			var po: Dictionary = _sample_o(GM.apply_player_action(s, action))
@@ -417,7 +429,7 @@ func _play_round(s: Dictionary, policy: String, next_items: int, overrides: Dict
 				trace.append({"kind": "chance", "p": po["p"], "log": po["log"]})
 			s = po["state"]
 		damage += maxi(0, before - s["hp_player"])
-	return {"state": s, "damage": damage, "item_uses": item_uses, "trace": trace}
+	return {"state": s, "damage": damage, "item_uses": item_uses, "seconds": seconds, "trace": trace}
 
 
 func _planned(planner, s: Dictionary) -> Dictionary:

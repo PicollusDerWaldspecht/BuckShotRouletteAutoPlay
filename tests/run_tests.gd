@@ -276,7 +276,7 @@ func _act_text(a: Dictionary) -> String:
 func _alts(r: Dictionary) -> String:
 	var parts: Array = []
 	for alt in r["alternatives"]:
-		parts.append("%s=%.1f" % [_act_text(alt["action"]), alt["value"]])
+		parts.append("%s=%.2f" % [_act_text(alt["action"]), alt["value"]])
 	return ", ".join(PackedStringArray(parts))
 
 
@@ -310,7 +310,7 @@ func _planner_tests() -> void:
 
 	# Dealer on 2 HP, live chamber, saw: saw + shot wins the batch now.
 	r = _plan({"shells": ["live", "blank", "blank"], "hp_dealer": 2, "items_player": ["handsaw"]})
-	_check("planner: lethal saw shot", _act_text(r["action"]) == "item handsaw" and r["value"] >= Planner.WIN - 0.1, _alts(r))
+	_check("planner: lethal saw shot", _act_text(r["action"]) == "item handsaw" and r["value"] >= Planner.WIN - 1.0, _alts(r))
 
 	# Expired medicine at 1 HP is never worth the 50 % death.
 	r = _plan({"shells": ["blank", "live", "blank"], "hp_player": 1, "items_player": ["expired medicine"], "endless": true})
@@ -436,6 +436,20 @@ func _planner_tie_tests() -> void:
 	r = _plan({"shells": ["live", "blank"], "hp_player": 2, "hp_dealer": 2,
 		"items_player": ["handcuffs", "handsaw", "beer", "cigarettes"]})
 	_check("planner: shortest winning path (saw, no cuffs)", _act_text(r["action"]) == "item handsaw", _alts(r))
+
+	# AutoPlay v0.5.1 DoN run, t=248 s: HP 3 v 3, live chamber, two saws. Every
+	# line wins the batch, the old item tie-break shot without the saw (slower).
+	# With the time cost the saw comes first.
+	r = _plan({"shells": ["live", "live", "blank", "blank", "live", "blank", "live", "blank"],
+		"hp_player": 3, "hp_dealer": 3, "max_hp": 3, "endless": true,
+		"items_player": ["handsaw", "handsaw"], "items_dealer": ["handsaw", "adrenaline"]})
+	_check("planner: certain win -> fastest line (saw first)", _act_text(r["action"]) == "item handsaw", _alts(r))
+
+	# AutoPlay v0.5.0 DoN run, t=123 s: HP 4 v 4, live chamber, one saw.
+	r = _plan({"shells": ["live", "live", "blank", "live", "live", "blank", "blank", "blank"],
+		"hp_player": 4, "hp_dealer": 4, "max_hp": 4, "endless": true,
+		"items_player": ["expired medicine", "handsaw"], "items_dealer": ["handsaw", "adrenaline"]})
+	_check("planner: certain win -> saw on the live shell", _act_text(r["action"]) == "item handsaw", _alts(r))
 
 	# Dealer on 1 HP, live in the chamber: just shoot, no saw.
 	r = _plan({"shells": ["live", "blank"], "hp_dealer": 1, "items_player": ["handsaw", "cigarettes"]})
