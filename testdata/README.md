@@ -13,6 +13,10 @@ Recorded game states for checking the dealer model and the AutoPlay logic agains
 
 ## Recordings
 
+### `2026-11-21_autoplay-v0.6.2_don-target60000_x4_actions.jsonl` / `_states.jsonl`
+
+AutoPlay v0.6.2 (fair search budget) at 4x with `--autoplay-don-target=60000`, Steam closed: cycle 1 won at 47102 (double), cycle 2 won at 94204 (money taken), ending, menu, 3.7 minutes. 31 planner decisions, median 4 ms, slowest 1.0 s; one decision used the budget split (8 shells, adrenaline on both sides). The only live shot with an unused saw was the lethal one at dealer 1 HP. All 35 decisions replay against the model.
+
 ### `2026-11-21_autoplay-v0.6.1_don-target1M_x4_actions.jsonl` / `_states.jsonl`
 
 Long run: AutoPlay v0.6.1 at 4x with `--autoplay-don-target=1000000`, Steam closed. Six DoN cycles won in a row (39348, 78696, 157392, 314784, 629568), money taken at 1259136, ending, menu, 11.9 minutes. 112 planner decisions, median 6 ms; 3 decisions hit the node budget (20000 nodes, about 3.2 s, `approximate`), all with dealer adrenaline and 8 items per side. All 119 decisions replay against the model.
