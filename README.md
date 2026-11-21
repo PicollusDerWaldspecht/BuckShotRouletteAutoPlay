@@ -10,7 +10,7 @@
 
 | Mod | Status | What it does |
 |---|---|---|
-| `BuckshotAutoPlay-AutoPlay` | v0.2.2 | The bot. Reads the full game state and picks every move with an Expectimax search against a model of the dealer. Normal game only for now (Double or Nothing is declined). |
+| `BuckshotAutoPlay-AutoPlay` | v0.3.0 | The bot. Reads the full game state and picks every move with an Expectimax search against a model of the dealer. Normal game only for now (Double or Nothing is declined). |
 | `BuckshotAutoPlay-InputTest` | v0.5.1 | Debug mod: plays with a simple rule set, to check that the game can be controlled from a mod. Not the real strategy. |
 | `BuckshotAutoPlay-StateLogger` | v0.2.2 | Optional debugging tool: read-only logger for the game state. Changes nothing in the game. Useful to record manual games, e.g. to check the documented dealer logic. |
 
@@ -83,13 +83,15 @@ Both run headless with the game exe (`--headless --script`), no Godot editor nee
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\run_tests.ps1
 powershell -ExecutionPolicy Bypass -File tools\simulate.ps1 -Attempts 500 -Seed 7
+powershell -ExecutionPolicy Bypass -File tools\simulate.ps1 -Mode tune -Attempts 150 -Seed 3
 ```
 
 - Compile check: every shared and mod script must compile (except the ones that need the ModLoader API, checked in game).
 - Unit tests: rules and dealer scenarios taken from recorded games (e.g. the dealer's stale knowledge after beer).
 - Replay tests: every player decision in `testdata/playtests/*actions*.jsonl` is replayed in the model (player action + dealer turns) and must reach the state the real game showed at the next decision.
 - Planner tests: scenarios with a known right answer and a worst-case speed check (8 shells, full slots on both sides).
-- Simulation: whole batches of the normal game against the dealer model, simple rules vs planner, same random seeds for both.
+- Simulation (`compare`): whole batches of the normal game against the dealer model, simple rules vs planner, same random seeds for both. Reports per batch the win rate, damage taken, rounds ending on 1 HP and items lost to full slots, plus a combined SCORE (lower is better: 50 per death + damage + 5 per 1-HP round end + 2 per lost item).
+- Tuning (`tune`): coordinate search over the planner's weights and item values on batches 2 and 3 (each value tried at x0.5 and x1.5, kept if SCORE improves), all candidates on the same seeds. Check the result on fresh seeds with `compare` before adopting it.
 
 ## License
 

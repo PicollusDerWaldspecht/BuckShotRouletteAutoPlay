@@ -25,14 +25,15 @@ const WIN := 1000.0
 const LOSS := -1000.0
 const NO_EFFECT_ITEMS := [GM.ITEM_MAGNIFIER, GM.ITEM_PHONE]
 
-## Score of a round end. Tuned by hand for now; tools/simulate.ps1 compares.
+## Score of a round end. Tuned with tools/simulate.ps1 -Mode tune (21.11.2026,
+## coordinate search, seed 3) and checked on fresh seeds (seed 21): SCORE 2.26 -> 2.09.
 var weights := {
-	"hp_player": 40.0,
-	"hp_dealer": -30.0,
+	"hp_player": 60.0,        # tuned (was 40)
+	"hp_dealer": -15.0,       # tuned (was -30)
 	"one_hp": -25.0,          # extra penalty for ending a round on 1 HP
 	"dealer_items": -0.6,     # dealer items count against us, but he uses them badly
 	"item_decay": 0.6,        # value factor for every further copy of an item
-	"next_handout": 1.0,      # weight of the expected value of the next handout
+	"next_handout": 1.5,      # weight of the expected value of the next handout (tuned, was 1.0)
 	# Small cost per item use. Breaks ties towards the path with fewer items:
 	# with a certain win every path is worth WIN, and without it the search
 	# would use no-op items (e.g. cigarettes at full HP) on the way.
@@ -49,8 +50,8 @@ const ITEM_MAX_DON := {
 ## Value of keeping an item for later rounds.
 var item_values := {
 	GM.ITEM_HANDSAW: 12.0,
-	GM.ITEM_HANDCUFFS: 15.0,
-	GM.ITEM_BEER: 8.0,
+	GM.ITEM_HANDCUFFS: 22.5,   # tuned (was 15)
+	GM.ITEM_BEER: 4.0,         # tuned (was 8)
 	GM.ITEM_CIGARETTES: 10.0,
 	GM.ITEM_MEDICINE: 6.0,
 	GM.ITEM_INVERTER: 10.0,
