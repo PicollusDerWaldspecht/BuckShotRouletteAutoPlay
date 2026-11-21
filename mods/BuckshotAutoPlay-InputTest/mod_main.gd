@@ -1,5 +1,5 @@
 extends "shared/bot_driver.gd"
-## BuckshotAutoPlay-InputTest v0.5.1 - debug mod.
+## BuckshotAutoPlay-InputTest v0.5.2 - debug mod.
 ## Checks that the game can be controlled from a mod: the shared bot driver
 ## (shared/bot_driver.gd: phases, actions, F9, --autoplay-start, logging) with
 ## the simple rules in simple_policy.gd. Not the real strategy; that is
@@ -7,7 +7,7 @@ extends "shared/bot_driver.gd"
 
 
 func _init() -> void:
-	setup("BuckshotAutoPlay-InputTest", "0.5.1", "inputtest_actions", "debug bot, simple rules")
+	setup("BuckshotAutoPlay-InputTest", "0.5.2", "inputtest_actions", "debug bot, simple rules")
 
 
 func _make_policy(mod_dir: String):

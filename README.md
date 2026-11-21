@@ -10,8 +10,8 @@
 
 | Mod | Status | What it does |
 |---|---|---|
-| `BuckshotAutoPlay-AutoPlay` | v0.6.0 | The bot. Reads the full game state and picks every move with an Expectimax search against a model of the dealer. Plays the normal game, or Double or Nothing with `--autoplay-don` / `--autoplay-don-cycles=N`. |
-| `BuckshotAutoPlay-InputTest` | v0.5.1 | Debug mod: plays with a simple rule set, to check that the game can be controlled from a mod. Not the real strategy. |
+| `BuckshotAutoPlay-AutoPlay` | v0.6.1 | The bot. Reads the full game state and picks every move with an Expectimax search against a model of the dealer. Plays the normal game, or Double or Nothing with `--autoplay-don` / `--autoplay-don-cycles=N` / `--autoplay-don-target=N`. |
+| `BuckshotAutoPlay-InputTest` | v0.5.2 | Debug mod: plays with a simple rule set, to check that the game can be controlled from a mod. Not the real strategy. |
 | `BuckshotAutoPlay-StateLogger` | v0.2.2 | Optional debugging tool: read-only logger for the game state. Changes nothing in the game. Useful to record manual games, e.g. to check the documented dealer logic. |
 
 **AutoPlay and InputTest are both bots: install only one of them at a time** (the build script refuses to install both). The StateLogger can run next to either.
@@ -23,7 +23,8 @@ Shared code lives in `shared/` and is copied into every mod zip by the build scr
 Both use the shared driver `shared/bot_driver.gd`; only the decision rule differs.
 
 - Start a game from the menu yourself (Start clears the save). From the bathroom on the bot plays: doors, waiver (signs `BOT`), item briefcase and slots, items, shotgun, ending briefcase and "press any key" back to the menu.
-- Double or Nothing: add `--autoplay-don` and the bot takes the pill bottle in the bathroom and answers yes (DoN must be unlocked, i.e. the normal game won once). It plays one DoN cycle (3 batches) and takes the money at the double-or-nothing question; without the option it skips the pills. With `--autoplay-don-cycles=N` (implies `--autoplay-don`) it doubles until N cycles are done: the score is set once after the first cycle (70000 minus 40000 per 10 minutes of game time) and then doubles with every cycle, but a death loses everything. The simulator estimates the risk (see `tools\simulate.ps1 -Mode don`).
+- Double or Nothing: add `--autoplay-don` and the bot takes the pill bottle in the bathroom and answers yes (DoN must be unlocked, i.e. the normal game won once). It plays one DoN cycle (3 batches) and takes the money at the double-or-nothing question; without the option it skips the pills. With `--autoplay-don-cycles=N` (implies `--autoplay-don`) it doubles until N cycles are done: the score is set once after the first cycle (70000 minus 40000 per 10 minutes of game time) and then doubles with every cycle, but a death loses everything. With `--autoplay-don-target=N` (implies `--autoplay-don`, wins over `--autoplay-don-cycles`) it doubles until the score reaches N. The simulator estimates the risk (see `tools\simulate.ps1 -Mode don`): with about 99 % of the cycles won and roughly 47000 after the first cycle, 1 million takes 6 cycles and is survived about 94 % of the time (`shared/don_rule.gd`).
+- **Play bot runs without Steam.** Taking the money in Double or Nothing uploads the score to the public Steam leaderboard (`EndingManager`) when Steam is running. Start the game exe directly while Steam is closed (the log then shows `Steam not running`), so bot scores stay off the leaderboard.
 - Unattended run: launch the game with `-- --autoplay-start` and the bot presses Start in the menu once (this clears the save, like a click):
   ```
   "Buckshot Roulette.exe" -- --autoplay-start

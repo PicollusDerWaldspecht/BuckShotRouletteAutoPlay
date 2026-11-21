@@ -13,6 +13,10 @@ Recorded game states for checking the dealer model and the AutoPlay logic agains
 
 ## Recordings
 
+### `2026-11-21_autoplay-v0.6.1_don-target60000_x4_actions.jsonl` / `_states.jsonl`
+
+AutoPlay v0.6.1 at 4x with `--autoplay-don-target=60000`, Steam closed: cycle 1 won at 47145 (below the target -> double), cycle 2 won at 94290 (target reached -> money taken), ending, menu, 3.7 minutes. All 31 decisions replay against the model.
+
 ### `2026-11-21_autoplay-v0.6_don-2cycles_x4_actions.jsonl` / `_states.jsonl`
 
 AutoPlay v0.6.0 (time cost) at 4x with `--autoplay-don-cycles=2`: DoN cycle 1 won (score 47282, after 103 s real time = about 7 minutes of game time), doubled, cycle 2 won, money taken at 94564, ending, menu, 4.1 minutes. No live shot at the dealer while a saw was available and unused. Slowest decision 1.1 s. All 39 decisions replay against the model.

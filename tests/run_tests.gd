@@ -109,6 +109,16 @@ func _compile_check() -> void:
 # --- unit tests -------------------------------------------------------------
 
 func _unit_tests() -> void:
+	# Double or Nothing stop rule (shared/don_rule.gd).
+	var DonRule = load(_root.path_join("shared/don_rule.gd"))
+	_check("don rule: fixed cycles, 1 of 2 -> double", DonRule.should_double(47282, 1, 2, 0))
+	_check("don rule: fixed cycles, 2 of 2 -> take", not DonRule.should_double(94564, 2, 2, 0))
+	_check("don rule: below target -> double", DonRule.should_double(752000, 5, 1, 1000000))
+	_check("don rule: target reached -> take", not DonRule.should_double(1504000, 6, 1, 1000000))
+	_check("don rule: target wins over cycles", DonRule.should_double(94564, 2, 2, 1000000))
+	_check("don rule: 47000 -> 1 Mio needs 6 cycles", DonRule.cycles_for_target(47000, 1000000) == 6, str(DonRule.cycles_for_target(47000, 1000000)))
+	_check("don rule: survival of 5 cycles at 99 %", absf(DonRule.survival(0.99, 5) - 0.951) < 0.001)
+
 	# Manual game, batch 3, t=828-850 s: the beer bug. Dealer: beer (wastes a
 	# live) -> magnifier (blank) -> beer on the known blank -> knowledge is not
 	# reset -> shoots himself with a live -> 3 -> 2 HP -> wire cut -> 1 HP.
