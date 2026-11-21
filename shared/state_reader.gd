@@ -158,8 +158,10 @@ func phase() -> String:
 			return "waiver_sign"
 		if _allowed(sign, "intrbranch_waiver"):
 			return "waiver_pickup"
+	if _allowed(intro, "intbranch_pillyes"):
+		return "pill_choice"       # Double or Nothing: yes / no after the pill bottle
 	if _allowed(intro, "intbranch_bathroomdoor"):
-		return "bathroom_door"
+		return "bathroom_door"     # the pill bottle may be clickable here too
 	if _allowed(intro, "intbranch_backroomdoor"):
 		return "backroom_door"
 	# One phase per latch, so a bot sees the phase change after the first one.

@@ -21,6 +21,10 @@ extends Node
 ## between normal speed and the chosen speed (3 if none was given). Sets
 ## Engine.time_scale every frame and stops the game's TimeScaleManager from
 ## pulling it back to 1 (Notion page 8); kill-shot slow motion is skipped then.
+## Double or Nothing: launch with `-- --autoplay-don` and the bot takes the pill
+## bottle in the bathroom and answers "yes" (EndlessMode.SetupEndless) before
+## it goes through the door. Without it the normal game is played. At the end
+## of a DoN cycle the bot takes the money (no doubling yet).
 ## Heaven (true death in the final showdown): the bot opens the door and
 ## presses Retry, so the game goes on.
 ## Test mode (for edge-case runs): `--autoplay-test=die-once,die-final` makes the
@@ -34,6 +38,7 @@ const AUTO_START_ARG := "--autoplay-start"
 const SPEED_ARG := "--autoplay-speed="
 const DEFAULT_FAST_SPEED := 3.0
 const TEST_ARG := "--autoplay-test="
+const DON_ARG := "--autoplay-don"
 const TEST_BATCH := {"die-once": 0, "die-final": 2}
 const STALL_MS := 120000              # real ms without an input phase (at 1x)
 const HEAVEN_SETTLE_MS := 1000
@@ -69,6 +74,7 @@ var _speed_on := false
 var _speed_applied := false
 var _timescale_manager: Node
 var _test_pending: Array = []         # test modes not done yet
+var _don := false
 var _test_forcing := ""               # test mode currently forcing a death
 var _busy_since_ms := 0
 var _stall_warned := false
@@ -100,6 +106,7 @@ func _ready() -> void:
 	_log_path = "user://autoplay/%s_%s.jsonl" % [log_prefix, Time.get_datetime_string_from_system().replace(":", "-")]
 	_log_file = FileAccess.open(_log_path, FileAccess.WRITE)
 	_auto_start = AUTO_START_ARG in OS.get_cmdline_user_args()
+	_don = DON_ARG in OS.get_cmdline_user_args()
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with(SPEED_ARG):
 			_speed = clampf(float(arg.substr(SPEED_ARG.length())), 1.0, 8.0)
@@ -111,7 +118,8 @@ func _ready() -> void:
 	ModLoaderLog.info("Ready. Actions go to %s%s" % [
 		ProjectSettings.globalize_path(_log_path),
 		(" | auto start from menu: on" if _auto_start else "") + (" | speed x%.1f (F10)" % _speed if _speed_on else "")
-			+ (" | TEST MODE: %s" % ",".join(PackedStringArray(_test_pending)) if not _test_pending.is_empty() else ""),
+			+ (" | TEST MODE: %s" % ",".join(PackedStringArray(_test_pending)) if not _test_pending.is_empty() else "")
+			+ (" | Double or Nothing" if _don else ""),
 	], log_name)
 
 
@@ -253,8 +261,15 @@ func _act(phase: String) -> bool:
 	var inter: Node = _reader.interaction
 	match phase:
 		"bathroom_door":
-			inter.InteractWith("bathroom door")
-			_log_action(phase, "bathroom door", "")
+			if _don and not _reader.rm.endless and _reader._allowed(_reader.intro, "intbranch_pillbottle"):
+				inter.InteractWith("pill bottle")
+				_log_action(phase, "pill bottle", "launched with %s" % DON_ARG)
+			else:
+				inter.InteractWith("bathroom door")
+				_log_action(phase, "bathroom door", "")
+		"pill_choice":
+			inter.InteractWith("pill choice yes" if _don else "pill choice no")
+			_log_action(phase, "pills: %s" % ("yes" if _don else "no"), "Double or Nothing" if _don else "normal game")
 		"backroom_door":
 			inter.InteractWith("backroom door")
 			_log_action(phase, "backroom door", "")
@@ -289,7 +304,7 @@ func _act(phase: String) -> bool:
 			if not decline_double_or_nothing:
 				return false
 			inter.InteractWith("double no")
-			_log_action(phase, "take the money", "this bot does not play Double or Nothing")
+			_log_action(phase, "take the money", "no doubling yet: one Double or Nothing cycle per run")
 		"ending_latch_left":
 			inter.InteractWith("latch left")
 			_log_action(phase, "open latch left", "")

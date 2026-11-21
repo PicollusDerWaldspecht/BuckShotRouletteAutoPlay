@@ -10,7 +10,7 @@
 
 | Mod | Status | What it does |
 |---|---|---|
-| `BuckshotAutoPlay-AutoPlay` | v0.3.1 | The bot. Reads the full game state and picks every move with an Expectimax search against a model of the dealer. Normal game only for now (Double or Nothing is declined). |
+| `BuckshotAutoPlay-AutoPlay` | v0.4.0 | The bot. Reads the full game state and picks every move with an Expectimax search against a model of the dealer. Plays the normal game, or one Double or Nothing cycle with `--autoplay-don`. |
 | `BuckshotAutoPlay-InputTest` | v0.5.1 | Debug mod: plays with a simple rule set, to check that the game can be controlled from a mod. Not the real strategy. |
 | `BuckshotAutoPlay-StateLogger` | v0.2.2 | Optional debugging tool: read-only logger for the game state. Changes nothing in the game. Useful to record manual games, e.g. to check the documented dealer logic. |
 
@@ -22,7 +22,8 @@ Shared code lives in `shared/` and is copied into every mod zip by the build scr
 
 Both use the shared driver `shared/bot_driver.gd`; only the decision rule differs.
 
-- Start a game from the menu yourself (Start clears the save). From the bathroom on the bot plays: doors, waiver (signs `BOT`), item briefcase and slots, items, shotgun, ending briefcase and "press any key" back to the menu. Double or Nothing (pill bottle in the bathroom) is skipped.
+- Start a game from the menu yourself (Start clears the save). From the bathroom on the bot plays: doors, waiver (signs `BOT`), item briefcase and slots, items, shotgun, ending briefcase and "press any key" back to the menu.
+- Double or Nothing: add `--autoplay-don` and the bot takes the pill bottle in the bathroom and answers yes (DoN must be unlocked, i.e. the normal game won once). It plays one DoN cycle (3 batches) and takes the money at the double-or-nothing question; without the option it skips the pills.
 - Unattended run: launch the game with `-- --autoplay-start` and the bot presses Start in the menu once (this clears the save, like a click):
   ```
   "Buckshot Roulette.exe" -- --autoplay-start

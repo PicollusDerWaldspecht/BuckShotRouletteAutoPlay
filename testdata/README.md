@@ -13,6 +13,10 @@ Recorded game states for checking the dealer model and the AutoPlay logic agains
 
 ## Recordings
 
+### `2026-11-21_autoplay-v0.4_don_x3_actions.jsonl` / `_states.jsonl`
+
+First Double or Nothing recording: AutoPlay v0.4.0 at 3x with `--autoplay-don` (pill bottle, yes, one DoN cycle, takes the money, ending, menu), 3 minutes. Covers the DoN items in the real game: the bot steals with adrenaline and uses the inverter; the dealer uses inverter, expired medicine, adrenaline (steals the bot's medicine) and the burner phone. All 22 decisions replay against the model.
+
 ### `2026-11-21_autoplay-v0.2.2_x3_deaths_actions.jsonl` / `_states.jsonl`
 
 Edge-case run of AutoPlay v0.2.2 at 3x with `--autoplay-test=die-once,die-final`: forced death in batch 1 (main.tscn reload, revival, doors), normal play, forced true death in batch 3 (heaven: door, Retry), batch 3 again won, ending, back to the menu. 5.7 minutes, no errors, no watchdog warnings. The replay tests check that both deaths are predicted (`player_dead`).
