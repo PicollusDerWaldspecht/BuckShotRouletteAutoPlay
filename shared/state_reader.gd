@@ -19,6 +19,7 @@ var shooting: Node  # ShotgunShooting
 var intro: Node     # IntroManager
 var sign: Node      # Signature (waiver)
 var brief: Node     # BriefcaseMachine (ending)
+var ending: Node    # EndingManager
 
 
 func bind(scene: Node) -> bool:
@@ -35,6 +36,7 @@ func bind(scene: Node) -> bool:
 	intro = _mgr("intro manager")
 	sign = _mgr("signature manager")
 	brief = _mgr("briefcase machine")
+	ending = _mgr("ending manager")
 	return is_bound()
 
 
@@ -90,6 +92,9 @@ func snapshot() -> Dictionary:
 	s["dealer_known_shells"] = Array(dealer.sequenceArray_knownShell)
 	s["items"] = read_items()
 	s["phase"] = phase()
+	# Proves whether anything speeds the game up. Rounded, because the game's
+	# kill-shot slow motion ramps it from 0.2 back to 1.0 in tiny steps.
+	s["time_scale"] = snappedf(Engine.time_scale, 0.1)
 	return s
 
 
@@ -153,10 +158,15 @@ func phase() -> String:
 		return "bathroom_door"
 	if _allowed(intro, "intbranch_backroomdoor"):
 		return "backroom_door"
-	if _allowed(brief, "intbranch_L") or _allowed(brief, "intbranch_R"):
-		return "ending_latch"
+	# One phase per latch, so a bot sees the phase change after the first one.
+	if _allowed(brief, "intbranch_L"):
+		return "ending_latch_left"
+	if _allowed(brief, "intbranch_R"):
+		return "ending_latch_right"
 	if _allowed(brief, "intbranch_lid"):
 		return "ending_lid"
+	if is_instance_valid(ending) and ending.waitingForInput:
+		return "ending_continue"   # "press any key" after the ending
 	return "busy"
 
 
@@ -228,6 +238,8 @@ static func summary(s: Dictionary) -> String:
 		cuff_text += " P-cuffed"
 	if cuffs.get("dealer", false):
 		cuff_text += " D-cuffed"
+	if absf(float(s.get("time_scale", 1.0)) - 1.0) > 0.001:
+		cuff_text += " time_scale %.2f" % float(s.get("time_scale", 1.0))
 	var wire: Dictionary = s.get("wire_cut", {})
 	if wire.get("player", false) or wire.get("dealer", false):
 		cuff_text += " wire-cut:%s%s" % ["P" if wire.get("player", false) else "", "D" if wire.get("dealer", false) else ""]

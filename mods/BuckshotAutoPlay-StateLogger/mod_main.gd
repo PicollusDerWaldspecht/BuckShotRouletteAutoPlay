@@ -1,5 +1,5 @@
 extends Node
-## BuckshotAutoPlay-StateLogger v0.2.0 - optional debugging tool.
+## BuckshotAutoPlay-StateLogger v0.2.1 - optional debugging tool.
 ## Watches the current scene, reads the game state of main.tscn and logs every
 ## change. It does not call or change anything in the game. Use it to record
 ## manual games (e.g. to check the documented dealer logic) or as an
@@ -10,7 +10,7 @@ extends Node
 
 const MOD_ID := "BuckshotAutoPlay-StateLogger"
 const LOG_NAME := "BuckshotAutoPlay-StateLogger"
-const VERSION := "0.2.0"
+const VERSION := "0.2.1"
 const STATE_LOG_PATH := "user://autoplay/state_log.jsonl"
 const POLL_INTERVAL_MS := 100
 

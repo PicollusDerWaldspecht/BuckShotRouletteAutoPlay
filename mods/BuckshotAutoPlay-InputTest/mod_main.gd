@@ -1,18 +1,25 @@
 extends Node
-## BuckshotAutoPlay-InputTest v0.1.0 - debug mod.
+## BuckshotAutoPlay-InputTest v0.3.0 - debug mod.
 ## Checks that the game can be controlled from a mod: plays a normal game with
 ## the simple rules in simple_policy.gd by calling the game's own functions
 ## (same gates as the UI, no fake mouse input).
-## Start a game from the menu yourself (Start clears the save); the bot takes
-## over from the bathroom on: doors, waiver, item briefcase, items, shotgun,
-## ending briefcase. Double or Nothing: it takes the money.
+## Normally you start a game from the menu yourself (Start clears the save);
+## the bot takes over from the bathroom on: doors, waiver, item briefcase,
+## items, shotgun, ending briefcase and "press any key" back to the menu.
+## Double or Nothing (pill bottle in the bathroom, DoN question) is skipped.
+## Opt-in: launch with `-- --autoplay-start` and the bot presses Start in the
+## menu once (for unattended test runs; this clears the save like a click).
+## Do not launch res://scenes/main.tscn directly: only the menu sets the game
+## language, otherwise formatted texts break (Notion page 11).
 ##   - F9: pause / resume the bot
 ##   - Actions: user://logs/modloader.log (tag BuckshotAutoPlay-InputTest)
 ##              user://autoplay/inputtest_actions.jsonl
 
 const MOD_ID := "BuckshotAutoPlay-InputTest"
 const LOG_NAME := "BuckshotAutoPlay-InputTest"
-const VERSION := "0.1.0"
+const VERSION := "0.3.0"
+const AUTO_START_ARG := "--autoplay-start"
+const MENU_SETTLE_MS := 1500          # wait in the menu before pressing Start
 const ACTION_LOG_PATH := "user://autoplay/inputtest_actions.jsonl"
 const POLL_INTERVAL_MS := 100
 const SETTLE_MS := 400                # wait after a phase starts before acting
@@ -30,6 +37,9 @@ var _phase_since_ms := 0
 var _acted_in_phase := false
 var _last_action_ms := 0
 var _next_poll_ms := 0
+var _scene_since_ms := 0
+var _auto_start := false
+var _menu_start_done := false
 var _log_file: FileAccess
 
 
@@ -44,7 +54,11 @@ func _ready() -> void:
 	_policy = load(dir.path_join("simple_policy.gd"))
 	DirAccess.make_dir_recursive_absolute("user://autoplay")
 	_log_file = FileAccess.open(ACTION_LOG_PATH, FileAccess.WRITE)
-	ModLoaderLog.info("Ready. Actions go to %s" % ProjectSettings.globalize_path(ACTION_LOG_PATH), LOG_NAME)
+	_auto_start = AUTO_START_ARG in OS.get_cmdline_user_args()
+	ModLoaderLog.info("Ready. Actions go to %s%s" % [
+		ProjectSettings.globalize_path(ACTION_LOG_PATH),
+		" | auto start from menu: on" if _auto_start else "",
+	], LOG_NAME)
 
 
 func _input(event: InputEvent) -> void:
@@ -66,11 +80,17 @@ func _process(_delta: float) -> void:
 		_scene_id = scene_id
 		_scene_name = String(scene.name) if scene != null else ""
 		_phase = ""
+		_scene_since_ms = now
 		if _scene_name == "main":
 			_reader.bind(scene)
 		_log_action("scene", _scene_name, "")
 
-	if not _active or _scene_name != "main":
+	if not _active:
+		return
+	if _scene_name == "menu":
+		_try_menu_start(scene, now)
+		return
+	if _scene_name != "main":
 		return
 	if not _reader.is_bound() and not _reader.bind(scene):
 		return
@@ -90,6 +110,19 @@ func _process(_delta: float) -> void:
 	if _act(phase):
 		_acted_in_phase = true
 		_last_action_ms = now
+
+
+## Opt-in (launch argument): press Start in the menu once per game launch,
+## after the menu intro has finished.
+func _try_menu_start(scene: Node, now: int) -> void:
+	if not _auto_start or _menu_start_done or now - _scene_since_ms < MENU_SETTLE_MS:
+		return
+	var menu: Node = scene.get_node_or_null("standalone managers/menu manager")
+	if menu == null or menu.viewing_intro or menu.mouseblocker.visible:
+		return
+	_menu_start_done = true
+	menu.Start()
+	_log_action("menu", "press Start", "launched with %s" % AUTO_START_ARG)
 
 
 ## Performs one action for the current phase. Returns true if it did something.
@@ -130,13 +163,20 @@ func _act(phase: String) -> bool:
 		"double_or_nothing":
 			inter.InteractWith("double no")
 			_log_action(phase, "take the money", "InputTest does not play Double or Nothing")
-		"ending_latch":
-			var left: bool = _reader._allowed(_reader.brief, "intbranch_L")
-			inter.InteractWith("latch left" if left else "latch right")
-			_log_action(phase, "open latch %s" % ("left" if left else "right"), "")
+		"ending_latch_left":
+			inter.InteractWith("latch left")
+			_log_action(phase, "open latch left", "")
+		"ending_latch_right":
+			inter.InteractWith("latch right")
+			_log_action(phase, "open latch right", "")
 		"ending_lid":
 			inter.InteractWith("briefcase lid")
 			_log_action(phase, "open lid", "")
+		"ending_continue":
+			# Same as the game's _unhandled_input on "press any key".
+			_reader.ending.waitingForInput = false
+			_reader.ending.ExitGame()
+			_log_action(phase, "press any key", "back to the menu")
 		_:
 			# steal and anything unknown: InputTest never uses adrenaline.
 			return false

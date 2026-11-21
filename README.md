@@ -6,16 +6,21 @@
 
 | Mod | Status | What it does |
 |---|---|---|
-| `BuckshotAutoPlay-StateLogger` | v0.2.0 | Optional debugging tool: read-only logger for the game state. Changes nothing in the game and does not need the AutoPlay mod. Install it only when you want to record games, e.g. manual games to check the documented dealer logic. |
-| `BuckshotAutoPlay-InputTest` | v0.1.0 | Debug mod: checks that the game can be controlled from a mod. Plays a normal game with a simple rule set by calling the game's own functions. Not the real strategy. |
+| `BuckshotAutoPlay-StateLogger` | v0.2.1 | Optional debugging tool: read-only logger for the game state. Changes nothing in the game and does not need the AutoPlay mod. Install it only when you want to record games, e.g. manual games to check the documented dealer logic. |
+| `BuckshotAutoPlay-InputTest` | v0.3.0 | Debug mod: checks that the game can be controlled from a mod. Plays a normal game with a simple rule set by calling the game's own functions. Not the real strategy. |
 | `BuckshotAutoPlay-AutoPlay` | planned | The bot itself. Will log its own decisions (state, chosen action, reason) and does not depend on the debug mods. |
 
 Shared code lives in `shared/` and is copied into every mod zip by the build script (`mods-unpacked/<id>/shared/...`), so the mods do not depend on each other at runtime.
 
 ### InputTest
 
-- Start a game from the menu yourself (Start clears the save). From the bathroom on the bot plays: doors, waiver (signs `BOT`), item briefcase and slots, items, shotgun, ending briefcase. Double or Nothing is declined.
+- Start a game from the menu yourself (Start clears the save). From the bathroom on the bot plays: doors, waiver (signs `BOT`), item briefcase and slots, items, shotgun, ending briefcase and "press any key" back to the menu. Double or Nothing (pill bottle in the bathroom) is skipped.
 - Rules (see `simple_policy.gd`): cigarettes below max HP; chamber live → handsaw, handcuffs, shoot the dealer; chamber blank → shoot yourself. Beer, magnifier and the Double or Nothing items are ignored.
+- Unattended test run: launch the game with `-- --autoplay-start` and the bot presses Start in the menu once (this clears the save, like a click):
+  ```
+  "Buckshot Roulette.exe" -- --autoplay-start
+  ```
+- Do not launch `res://scenes/main.tscn` directly: only the menu sets the game language, so formatted texts (shell count, "NAME WINS!") break.
 - **F9** pauses / resumes the bot.
 - Actions go to `modloader.log` (tag `BuckshotAutoPlay-InputTest`) and `%APPDATA%\Godot\app_userdata\Buckshot Roulette\autoplay\inputtest_actions.jsonl`.
 
