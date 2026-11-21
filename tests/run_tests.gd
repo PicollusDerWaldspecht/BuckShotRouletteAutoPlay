@@ -279,6 +279,31 @@ func _plan(over: Dictionary) -> Dictionary:
 	return planner.best_action(_state(over))
 
 
+func _pick_item(rng: RandomNumberGenerator, maxima: Dictionary, have: Array) -> String:
+	var opts: Array = []
+	for k in maxima:
+		if have.count(k) < maxima[k]:
+			opts.append(k)
+	return opts[rng.randi_range(0, opts.size() - 1)] if not opts.is_empty() else ""
+
+
+## Plays the player's own turns with the planner while every action has one
+## outcome (no dealer turn, no medicine); returns the action texts.
+func _own_turns(planner, s: Dictionary) -> Array:
+	var out: Array = []
+	var st: Dictionary = GM.copy(s)
+	for i in range(20):
+		if st["result"] != "" or st["turn"] != "player" or st["shells"].is_empty():
+			break
+		var a: Dictionary = planner.best_action(st)["action"]
+		out.append(_act_text(a))
+		var res: Array = GM.apply_player_action(st, a)
+		if res.size() != 1:
+			break
+		st = res[0]["state"]
+	return out
+
+
 func _act_text(a: Dictionary) -> String:
 	return "%s %s" % [a["type"], a.get("target", a.get("name", ""))]
 
@@ -326,25 +351,215 @@ func _planner_tests() -> void:
 	r = _plan({"shells": ["blank", "live", "blank"], "hp_player": 1, "items_player": ["expired medicine"], "endless": true})
 	_check("planner: no medicine at 1 HP", _act_text(r["action"]) != "item expired medicine", _alts(r))
 
-	# No-effect items are not searched; discard only when slots run out.
+	# No-effect items (magnifier / phone) are searched only when the next
+	# handout will not fit (or the dealer can steal). The search weighs the
+	# freed slot against the time a discard costs.
 	var planner = Planner.new()
 	planner.next_round_items = 4
 	var s := _state({"shells": ["blank"], "items_player": ["magnifying glass", "beer", "beer", "beer", "handcuffs", "handcuffs", "handsaw"]})
-	_check("planner: discard magnifier for slots", planner.discard_for_slots(s).get("name", "") == "magnifying glass", str(planner.discard_for_slots(s)))
+	_check("planner: discard magnifier for slots", "item magnifying glass" in _own_turns(planner, s), str(_own_turns(planner, s)))
 	planner.next_round_items = 1
-	_check("planner: no discard when slots suffice", planner.discard_for_slots(s).is_empty())
+	_check("planner: no discard when slots suffice", not "item magnifying glass" in _own_turns(planner, s), str(_own_turns(planner, s)))
 
 	# AutoPlay run, batch 3 round 2: 6 items (4 beer, 2 magnifier), 4 coming,
-	# three shells left that the dealer may fire. Discard now, not on the last shell.
+	# three blanks left: two slots are freed before the round ends (the search
+	# may end the round with a surplus beer instead of the second magnifier).
 	planner = Planner.new()
 	planner.next_round_items = 4
 	s = _state({"shells": ["blank", "blank", "blank"], "max_hp": 6, "hp_player": 5,
 		"items_player": ["beer", "beer", "beer", "magnifying glass", "beer", "magnifying glass"]})
-	_check("planner: discard at the first own turn of the round", planner.discard_for_slots(s).get("name", "") == "magnifying glass", str(planner.discard_for_slots(s)))
+	var turns := _own_turns(planner, s)
+	var used := 0
+	for t in turns:
+		if t.begins_with("item "):
+			used += 1
+	_check("planner: two slots freed within the round", used >= 2 and turns.has("item magnifying glass"), str(turns))
 
-	# Only useful items: nothing to discard for free.
-	s = _state({"shells": ["blank", "live"], "items_player": ["handsaw", "handcuffs", "beer", "cigarettes", "handsaw", "handcuffs", "beer", "cigarettes"]})
-	_check("planner: no free discard without magnifier / phone", planner.discard_for_slots(s).is_empty())
+	# AutoPlay v0.6.2 DoN run, cycle 1 batch 3: slots short, but the live
+	# kills the dealer and wins the batch - the items are gone afterwards, so a
+	# discard only costs time.
+	planner = Planner.new()
+	planner.next_round_items = 4
+	s = _state({"shells": ["live", "blank"], "hp_dealer": 1, "endless": true,
+		"items_player": ["expired medicine", "burner phone", "magnifying glass", "magnifying glass", "beer", "handcuffs", "handsaw"]})
+	turns = _own_turns(planner, s)
+	_check("planner: no discard when the batch is won this round", turns == ["shoot dealer"], str(turns))
+	planner.next_round_items = 0
+	s = _state({"shells": ["blank", "live", "blank"], "items_player": ["handsaw", "handcuffs", "beer", "cigarettes", "handsaw", "handcuffs", "beer", "magnifying glass"]})
+	var acts: Array = []
+	for a in planner.search_actions(s):
+		acts.append(_act_text(a))
+	_check("planner: magnifier not searched without slot need or steal", not "item magnifying glass" in acts, str(acts))
+
+	# Turn-start rule (review): magnifier / phone are offered only at the start
+	# of an own turn. Here the live leaves the dealer on 1 HP and his coin flip
+	# kills him half the time, so the discard waits until after his turn.
+	# Guards the flag after a no-effect use (the flags after a dealer turn and
+	# after medicine below the root are guarded by the property test below).
+	planner = Planner.new()
+	planner.next_round_items = 4
+	s = _state({"shells": ["live", "live", "blank"], "hp_dealer": 2,
+		"items_player": ["magnifying glass", "magnifying glass", "magnifying glass", "magnifying glass", "magnifying glass", "cigarettes", "cigarettes"]})
+	r = planner.best_action(s)
+	_check("planner: turn start - shoot first, discard after the dealer's turn", _act_text(r["action"]) == "shoot dealer", _alts(r))
+
+	# Medicine at the root (review, reachable DoN case): whether the phone is
+	# worth discarding depends on the medicine outcome (+2: phone, -1:
+	# handcuffs), so the medicine comes first and the discard after it.
+	planner = Planner.new()
+	planner.next_round_items = 4
+	s = _state({"shells": ["live", "blank", "live", "live"], "hp_player": 2, "hp_dealer": 3, "max_hp": 3, "endless": true,
+		"items_player": ["burner phone", "handcuffs", "cigarettes", "expired medicine", "adrenaline"],
+		"items_dealer": ["cigarettes", "magnifying glass", "handcuffs", "adrenaline", "burner phone"]})
+	r = planner.best_action(s)
+	_check("planner: medicine first, discard depends on its outcome", _act_text(r["action"]) == "item expired medicine" and absf(r["value"] - 154.74) < 0.05, _alts(r))
+
+	# Root alternatives are exact (review): an action that keeps the turn is
+	# valued as if the bot decides again afterwards (discards allowed then).
+	planner = Planner.new()
+	planner.next_round_items = 4
+	s = _state({"shells": ["live"], "items_player": ["magnifying glass", "beer", "beer", "handsaw", "handcuffs", "handcuffs", "cigarettes"]})
+	r = planner.best_action(s)
+	var exact := true
+	var detail := PackedStringArray()
+	for alt in r["alternatives"]:
+		var outs: Array = GM.apply_player_action(s, alt["action"])
+		if outs.size() != 1 or outs[0]["state"]["turn"] != "player" or outs[0]["state"]["result"] != "" or outs[0]["state"]["shells"].is_empty():
+			continue
+		var p2 = Planner.new()
+		p2.next_round_items = 4
+		var again: float = p2.best_action(outs[0]["state"])["value"] - p2.weights["time"] * p2.action_seconds(alt["action"])
+		detail.append("%s %.2f vs %.2f" % [_act_text(alt["action"]), alt["value"], again])
+		if absf(alt["value"] - again) > 0.01:
+			exact = false
+	_check("planner: root alternatives equal a fresh decision afterwards", exact and detail.size() > 0, ", ".join(detail))
+
+	# Turn-start rule = no loss (property test): the planner offers magnifier /
+	# phone only at the start of an own turn (root, after a dealer turn, after a
+	# medicine outcome, after the root move). A reference that offers them at
+	# every node where they can matter must give the same value for every root
+	# move. Fixed states first (each one exposes a broken flag: after a dealer
+	# turn / after medicine, found by mutation), then random reachable states
+	# (item maxima respected, DoN HP 2-4, next handout 2-5).
+	var ref_src := 'extends "%s"\n\nvar extra_offers := 0\n\nfunc search_actions(state: Dictionary) -> Array:\n\tvar actions: Array = []\n\tvar ok: bool = no_effect_relevant(state)\n\tif ok and not state.get("seq_start", true):\n\t\textra_offers += 1\n\tfor a in GM.player_actions(state):\n\t\tif a["type"] == "item" and a["name"] in NO_EFFECT_ITEMS and not ok:\n\t\t\tcontinue\n\t\tactions.append(a)\n\treturn actions\n' % _root.path_join("shared/planner.gd")
+	var RefPlanner := GDScript.new()
+	RefPlanner.source_code = ref_src
+	_check("planner: reference planner compiles", RefPlanner.reload() == OK)
+	var cases: Array = [
+		# after a dealer turn (normal game)
+		[{"shells": ["live", "blank", "live", "live"], "hp_player": 2, "hp_dealer": 3, "max_hp": 3,
+			"items_player": ["magnifying glass", "handcuffs", "cigarettes", "magnifying glass", "magnifying glass", "beer"], "items_dealer": []}, 4],
+		# after a dealer turn (DoN)
+		[{"shells": ["live", "live", "blank", "live", "blank", "live"], "hp_player": 2, "hp_dealer": 3, "max_hp": 3, "endless": true,
+			"items_player": ["magnifying glass", "expired medicine", "cigarettes", "magnifying glass", "magnifying glass", "beer", "burner phone"],
+			"items_dealer": ["expired medicine", "handcuffs"]}, 5],
+		# after a medicine outcome below the root
+		[{"shells": ["blank", "blank", "blank", "blank", "live"], "hp_player": 3, "hp_dealer": 3, "max_hp": 3, "endless": true,
+			"items_player": ["burner phone", "expired medicine", "cigarettes", "beer", "adrenaline", "magnifying glass", "adrenaline"],
+			"items_dealer": ["inverter", "expired medicine", "beer"]}, 4],
+		[{"shells": ["blank", "live", "blank"], "hp_player": 1, "hp_dealer": 2, "max_hp": 3, "endless": true,
+			"items_player": ["magnifying glass", "expired medicine", "cigarettes", "inverter", "magnifying glass", "beer", "inverter", "beer"],
+			"items_dealer": ["handcuffs", "inverter"]}, 5],
+		# medicine at the root (review case)
+		[{"shells": ["live", "blank", "live", "live"], "hp_player": 2, "hp_dealer": 3, "max_hp": 3, "endless": true,
+			"items_player": ["burner phone", "handcuffs", "cigarettes", "expired medicine", "adrenaline"],
+			"items_dealer": ["cigarettes", "magnifying glass", "handcuffs", "adrenaline", "burner phone"]}, 4],
+	]
+	var max_n := {"handsaw": 8, "handcuffs": 8, "beer": 8, "cigarettes": 2, "magnifying glass": 8}
+	var max_d := {"handsaw": 3, "magnifying glass": 3, "beer": 2, "cigarettes": 1, "handcuffs": 1, "expired medicine": 1, "burner phone": 1, "adrenaline": 2, "inverter": 8}
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 20261121
+	for i in range(400):
+		var don: bool = i % 3 != 0
+		var maxima: Dictionary = max_d if don else max_n
+		var shells: Array = []
+		for k in range(rng.randi_range(2, 5)):
+			shells.append("live" if rng.randf() < 0.5 else "blank")
+		var max_hp: int = rng.randi_range(2, 4)
+		var ip: Array = [["magnifying glass", "burner phone"][rng.randi_range(0, 1)] if don else "magnifying glass"]
+		if don and i % 3 == 2:
+			ip.append("expired medicine")
+		for k in range(rng.randi_range(2, 6)):
+			var it := _pick_item(rng, maxima, ip)
+			if it != "":
+				ip.append(it)
+		ip.resize(mini(ip.size(), 8))
+		var idl: Array = []
+		for k in range(rng.randi_range(0, 4)):
+			var it := _pick_item(rng, maxima, idl)
+			if it != "":
+				idl.append(it)
+		if don and i % 6 == 5 and idl.count("adrenaline") < 2:
+			idl.append("adrenaline")
+		cases.append([{"shells": shells, "hp_player": rng.randi_range(1, max_hp), "hp_dealer": rng.randi_range(1, max_hp), "max_hp": max_hp,
+			"endless": don, "items_player": ip, "items_dealer": idl}, rng.randi_range(2, 5) if don else rng.randi_range(2, 4)])
+	var tried := 0
+	var cut := 0
+	var extra := 0
+	var mismatch := ""
+	for c in cases:
+		var st := _state(c[0])
+		var pa = Planner.new()
+		var pb = RefPlanner.new()
+		for pl in [pa, pb]:
+			pl.next_round_items = c[1]
+			pl.max_nodes = 400000
+		if not pa.no_effect_relevant(st):
+			continue
+		var ra: Dictionary = pa.best_action(st)
+		var rb: Dictionary = pb.best_action(st)
+		tried += 1
+		extra += pb.extra_offers
+		if ra["approximate"] or rb["approximate"]:
+			cut += 1
+		var ref_values := {}
+		for alt in rb["alternatives"]:
+			ref_values[_act_text(alt["action"])] = alt["value"]
+		for alt in ra["alternatives"]:
+			var t := _act_text(alt["action"])
+			if mismatch == "" and absf(alt["value"] - float(ref_values.get(t, INF))) > 0.01:
+				mismatch = "%s P:%s D:%s next %d: %s rule %.3f vs unrestricted %.3f" % [str(st["shells"]), str(st["items_player"]), str(st["items_dealer"]), c[1], t, alt["value"], float(ref_values.get(t, INF))]
+	_check("planner: turn-start rule loses nothing (%d states, all moves)" % tried, mismatch == "" and tried > 200, mismatch)
+	_check("planner: property test is exact and the reference really offers more (%d extra offers)" % extra, cut == 0 and extra > 0, "cuts %d" % cut)
+
+	# Heavy DoN table (review): 8 items, two adrenaline, slots short, and a
+	# certain batch win in this own turn (cuffs, saw, steal inverter, shoot,
+	# steal saw, shoot). Under the node budget the search used to hide the win
+	# and discard first (slower than the old fixed rule). Now: no discard.
+	for items in [["magnifying glass", "handcuffs", "handsaw", "adrenaline", "adrenaline"],
+			["magnifying glass", "handcuffs", "magnifying glass", "burner phone", "handsaw", "magnifying glass", "adrenaline", "adrenaline"]]:
+		planner = Planner.new()
+		planner.next_round_items = 5
+		s = _state({"shells": ["blank", "live", "blank", "blank", "live", "blank", "live"], "endless": true, "items_player": items,
+			"items_dealer": ["expired medicine", "inverter", "beer", "inverter", "cigarettes", "burner phone", "handsaw", "beer"]})
+		var line := _own_turns(planner, s)
+		var discards := line.count("item magnifying glass") + line.count("item burner phone")
+		_check("planner: heavy won DoN round (%d items) - no discard, fast win" % items.size(), discards == 0 and line.size() <= 6 and line.back() == "shoot dealer", str(line))
+
+	# Same heavy table (3 magnifiers + phone, slots short), other shell orders
+	# and HP. Reference: the table without magnifier / phone, searched with a
+	# big budget (the fastest win needs no discard). BLBLLBB needs the fallback
+	# search (without it: phone first, 0.33 lower), LBBBBLL the move order inside
+	# the tree (without it: 0.87 lower and two searches of 20000 nodes).
+	var heavy_full: Array = ["magnifying glass", "handcuffs", "magnifying glass", "burner phone", "handsaw", "magnifying glass", "adrenaline", "adrenaline"]
+	var heavy_core: Array = ["handcuffs", "handsaw", "adrenaline", "adrenaline"]
+	var heavy_dealer: Array = ["expired medicine", "inverter", "beer", "inverter", "cigarettes", "burner phone", "handsaw", "beer"]
+	for hc in [["BLBLLBB", 4, 4], ["BLBLLBB", 3, 4], ["LBBBBLL", 4, 4], ["LBBBLBL", 3, 4]]:
+		var hshells: Array = []
+		for ch in hc[0]:
+			hshells.append("live" if ch == "L" else "blank")
+		var href = Planner.new()
+		href.next_round_items = 5
+		href.max_nodes = 80000
+		var rref: Dictionary = href.best_action(_state({"shells": hshells, "hp_player": hc[1], "hp_dealer": hc[2], "endless": true,
+			"items_player": heavy_core, "items_dealer": heavy_dealer}))
+		planner = Planner.new()
+		planner.next_round_items = 5
+		var rh: Dictionary = planner.best_action(_state({"shells": hshells, "hp_player": hc[1], "hp_dealer": hc[2], "endless": true,
+			"items_player": heavy_full, "items_dealer": heavy_dealer}))
+		var no_disc: bool = not (rh["action"]["type"] == "item" and rh["action"]["name"] in planner.NO_EFFECT_ITEMS)
+		_check("planner: heavy table %s HP %d/%d - fastest win, no discard" % hc, no_disc and rh["value"] >= rref["value"] - 0.05,
+			"%s %.2f vs reference %.2f" % [_act_text(rh["action"]), rh["value"], rref["value"]])
 
 	# DoN death (simulator, seed 17 cycle 319): the dealer holds adrenaline and
 	# steals the first fitting player item. The free discard of the leading
@@ -354,8 +569,7 @@ func _planner_tests() -> void:
 		"items_player": ["magnifying glass", "burner phone", "cigarettes", "magnifying glass", "magnifying glass"],
 		"items_dealer": ["cigarettes", "inverter", "inverter", "handcuffs", "adrenaline"]})
 	planner = Planner.new()
-	planner.next_round_items = 4
-	_check("planner: no free discard while the dealer can steal", planner.discard_for_slots(s).is_empty(), str(planner.discard_for_slots(s)))
+	planner.next_round_items = 0
 	var names: Array = []
 	for a in planner.search_actions(s):
 		names.append(a.get("name", ""))
@@ -386,6 +600,7 @@ func _planner_tests() -> void:
 	# A surplus beer is worth less than the slot it frees: on the last (blank)
 	# shell with 8 items, beer ends the round just like the shot but makes room.
 	s = _state({"shells": ["blank"], "items_player": ["beer", "beer", "beer", "beer", "beer", "handcuffs", "handsaw", "handcuffs"]})
+	planner.next_round_items = 4
 	r = planner.best_action(s)
 	_check("planner: surplus beer makes room for the handout", _act_text(r["action"]) == "item beer", _alts(r))
 

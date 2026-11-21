@@ -20,24 +20,20 @@ func decide(state: Dictionary, item_nodes: Array) -> Dictionary:
 	var model: Dictionary = GM.from_snapshot(state)
 	planner.next_round_items = int(state.get("next_round_items", 0))
 
-	var action: Dictionary = planner.discard_for_slots(model)
-	var reason := ""
-	var details := {}
-	if not action.is_empty():
-		reason = "free a slot for the next handout (%d items, %d free)" % [planner.next_round_items, 8 - model["items_player"].size()]
-	else:
-		var t0 := Time.get_ticks_msec()
-		var r: Dictionary = planner.best_action(model)
-		action = r["action"]
-		var alts: Array = []
-		for alt in r["alternatives"]:
-			alts.append({"action": _text(alt["action"]), "value": snappedf(alt["value"], 0.1)})
-		details = {"value": snappedf(r["value"], 0.1), "nodes": r["nodes"], "approximate": r["approximate"],
-			"ms": Time.get_ticks_msec() - t0, "alternatives": alts}
-		var parts := PackedStringArray()
-		for i in range(mini(alts.size(), 4)):
-			parts.append("%s=%.1f" % [alts[i]["action"], alts[i]["value"]])
-		reason = "EV %.1f (%s)" % [r["value"], ", ".join(parts)]
+	var t0 := Time.get_ticks_msec()
+	var r: Dictionary = planner.best_action(model)
+	var action: Dictionary = r["action"]
+	var alts: Array = []
+	for alt in r["alternatives"]:
+		alts.append({"action": _text(alt["action"]), "value": snappedf(alt["value"], 0.1)})
+	var details := {"value": snappedf(r["value"], 0.1), "nodes": r["nodes"], "approximate": r["approximate"],
+		"ms": Time.get_ticks_msec() - t0, "alternatives": alts}
+	var parts := PackedStringArray()
+	for i in range(mini(alts.size(), 4)):
+		parts.append("%s=%.1f" % [alts[i]["action"], alts[i]["value"]])
+	var reason := "EV %.1f (%s)" % [r["value"], ", ".join(parts)]
+	if action["type"] == "item" and action["name"] in planner.NO_EFFECT_ITEMS and planner.slots_short(model):
+		reason = "free a slot for the next handout (%d items, %d free) - %s" % [planner.next_round_items, 8 - model["items_player"].size(), reason]
 
 	match action["type"]:
 		"shoot":

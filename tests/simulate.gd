@@ -33,6 +33,9 @@ var Planner
 var rng := RandomNumberGenerator.new()
 var _don := false
 var _record := false
+var _decisions := 0
+var _cuts := 0
+var _max_nodes_seen := 0
 var _last_value := 0.0
 
 # Normal game rounds per batch (Notion page 1): [live, blank, items].
@@ -89,7 +92,7 @@ func _compare(attempts: int, seed: int) -> void:
 	for policy in ["simple", "planner"]:
 		var t0 := Time.get_ticks_msec()
 		var m := _run(policy, {}, [0, 1, 2], attempts, seed)
-		print("  %-8s | %s | %d ms" % [policy, _format(m), Time.get_ticks_msec() - t0])
+		print("  %-8s | %s | %d ms | budget cuts %d / %d decisions, max nodes %d" % [policy, _format(m), Time.get_ticks_msec() - t0, _cuts, _decisions, _max_nodes_seen])
 
 
 func _format(m: Dictionary) -> String:
@@ -150,8 +153,8 @@ func _don_compare(attempts: int, seed: int, overrides: Dictionary) -> void:
 		var surv := PackedStringArray()
 		for n in [1, 2, 3, 5, 10]:
 			surv.append("%d: %.1f %%" % [n, pow(m["cycle_win"], n) * 100.0])
-		print("  %-8s | cycle won %5.1f %% | batch win %5.1f %% | dmg/batch %.2f | item uses/cycle %.1f | lost/cycle %.2f | game time/won cycle %.0f s | survive N cycles %s | SCORE %.2f | %d ms" % [
-			policy, m["cycle_win"] * 100.0, m["batch_win"] * 100.0, m["damage"], m["item_uses"], m["lost"], m["seconds"], ", ".join(surv), m["score"], Time.get_ticks_msec() - t0])
+		print("  %-8s | cycle won %5.1f %% | batch win %5.1f %% | dmg/batch %.2f | item uses/cycle %.1f | lost/cycle %.2f | game time/won cycle %.0f s | survive N cycles %s | SCORE %.2f | %d ms | budget cuts %d / %d decisions, max nodes %d" % [
+			policy, m["cycle_win"] * 100.0, m["batch_win"] * 100.0, m["damage"], m["item_uses"], m["lost"], m["seconds"], ", ".join(surv), m["score"], Time.get_ticks_msec() - t0, _cuts, _decisions, _max_nodes_seen])
 
 
 ## Plays `attempts` DoN cycles. All 3 batch configs of a cycle are drawn first,
@@ -433,12 +436,12 @@ func _play_round(s: Dictionary, policy: String, next_items: int, overrides: Dict
 
 
 func _planned(planner, s: Dictionary) -> Dictionary:
-	var discard: Dictionary = planner.discard_for_slots(s)
-	if not discard.is_empty():
-		_last_value = NAN
-		return discard
 	var r: Dictionary = planner.best_action(s)
 	_last_value = r["value"]
+	_decisions += 1
+	if r["approximate"]:
+		_cuts += 1
+	_max_nodes_seen = maxi(_max_nodes_seen, int(r["nodes"]))
 	return r["action"]
 
 

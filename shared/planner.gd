@@ -7,15 +7,34 @@ extends RefCounted
 ## Identical states are cached. Node budget (max_nodes): every root action gets
 ## a fair share of what is left, so late actions are not starved. A state past
 ## the budget is not scored as a round end but by the rest of the round played
-## with shots only (still against the full dealer model) - a lower bound of its
-## true value, since shooting is always possible (the result is then approximate).
+## with shots only (still against the full dealer model): a line the player can
+## always play, so the value is a lower bound of the true one (the result is
+## then approximate). Cut values are cached like the others, so a later root
+## action can still meet one.
+## Inside the tree the moves are tried in a promising order (see _ordered()), so
+## that under the budget the strong lines are searched fully first; without a
+## cut the order does not change any value.
+## Heavy tables: if the search is cut while only the slots make magnifier /
+## phone relevant (no dealer adrenaline), it is repeated without them (much
+## smaller tree): once as is and once after the needed discards (minus their
+## time). The best of the three results is played - all are values of lines the
+## bot can play, so this only replaces a weak bound by a better one.
 ##
 ## Magnifying glass and burner phone give the bot nothing it does not already
-## know, so the search ignores them; they are only used as free discards to
-## make room in the slots (see discard_for_slots()). Exception: if the dealer
-## holds adrenaline he can steal them (and the order of the player's items
-## decides what he steals), so then the search includes them and decides itself
-## whether and when to use them.
+## know, so the search ignores them, except when using one can matter:
+## - the next handout will not fit (slots): using one frees a slot. The search
+##   weighs the slot (next handout in evaluate()) against the time it costs, so
+##   it does not discard when the batch is won this round anyway (the items are
+##   gone then) and discards when the round ends with the slots still needed.
+## - the dealer holds adrenaline: he steals the first fitting player item in
+##   table order, so using one changes what he steals.
+## Within one own turn (the player's actions between two dealer turns) it does
+## not matter when such an item is used: same time, same state afterwards, and
+## the dealer only acts after the turn. So in the search they are only offered
+## at the start of an own turn (state flag "seq_start"): at the root, right
+## after a dealer turn, after a chance outcome (expired medicine: the discard
+## may depend on it) and right after a root action - the bot decides again at
+## its next real decision, so the values of all root actions stay exact.
 ##
 ## Time: every action costs its game time (weights.time per second, player
 ## and dealer actions, durations measured in the recorded games). Among equally
@@ -105,21 +124,86 @@ var _limit := 0           # node limit of the root action being searched
 var _shot_memo := {}
 var _shot_nodes := 0
 var _cut := false         # some state was past its budget
+var _core := false        # fallback search without magnifier / phone moves
 
 
 ## Returns {"action", "value", "alternatives": [{"action", "value"}], "nodes", "approximate"}.
 func best_action(state: Dictionary) -> Dictionary:
+	var r := _search(state, false)
+	if not r["approximate"] or not slots_short(state) or dealer_can_steal(state) or not no_effect_relevant(state):
+		return r
+	# Cut on a heavy table: compare with the smaller searches without
+	# magnifier / phone (keep them all round / use the needed ones now).
+	var best := r
+	var source := "search"
+	var total: int = r["nodes"]
+	var keep := _search(state, true)
+	total += keep["nodes"]
+	if keep["value"] > best["value"] + 0.0001:
+		best = keep
+		source = "keep"
+	var names := _discard_names(state)
+	if not names.is_empty():
+		var s_d: Dictionary = GM.copy(state)
+		var t := 0.0
+		for name in names:
+			s_d["items_player"].erase(name)
+			t += ITEM_SECONDS[name]
+		var disc := _search(s_d, true)
+		total += disc["nodes"]
+		var v: float = disc["value"] - (weights["time"] * t if objective == "value" else 0.0)
+		if v > best["value"] + 0.0001:
+			var first := {"type": "item", "name": names[0]}
+			best = {"action": first, "value": v, "alternatives": [{"action": first, "value": v}] + keep["alternatives"],
+				"approximate": disc["approximate"]}
+			source = "discard"
+	best["nodes"] = total
+	best["fallback"] = source
+	return best
+
+
+## The magnifiers / phones that make the next handout fit (as many as needed
+## and available), each picked by the round end score (in DoN a type held at
+## its maximum stays out of the draw pool).
+func _discard_names(state: Dictionary) -> Array:
+	var names: Array = []
+	var s2: Dictionary = GM.copy(state)
+	var needed: int = next_round_items - (8 - s2["items_player"].size())
+	while needed > 0:
+		var pick := ""
+		var pick_value := -INF
+		for name in NO_EFFECT_ITEMS:
+			if name in s2["items_player"]:
+				var s3: Dictionary = GM.copy(s2)
+				s3["items_player"].erase(name)
+				var v: float = evaluate(s3)
+				if v > pick_value:
+					pick_value = v
+					pick = name
+		if pick == "":
+			break
+		s2["items_player"].erase(pick)
+		names.append(pick)
+		needed -= 1
+	return names
+
+
+func _search(state: Dictionary, core: bool) -> Dictionary:
+	_core = core
 	_memo = {}
 	_shot_memo = {}
 	nodes = 0
 	_shot_nodes = 0
 	_cut = false
+	# The root is a real decision: discards are allowed here.
+	state = GM.copy(state)
+	state["seq_start"] = true
 	var results: Array = []
 	var actions := search_actions(state)
 	for i in range(actions.size()):
 		# Fair share of the remaining budget for this root action.
 		_limit = nodes + maxi(1, (max_nodes - nodes) / (actions.size() - i))
-		results.append({"action": actions[i], "value": _action_value(state, actions[i])})
+		results.append({"action": actions[i], "value": _action_value(state, actions[i], false, true)})
 	# On equal value: the saw on a live chamber first (the damage is dealt now
 	# instead of later - same expected time, but the dealer may die sooner when
 	# luck helps), then the earlier action (shots come first).
@@ -147,23 +231,31 @@ static func _tie_rank(state: Dictionary, action: Dictionary) -> int:
 	return 1 if action["type"] == "shoot" else 2
 
 
-## Actions the search considers (all legal ones except no-effect items, unless
-## the dealer can steal those with adrenaline).
+## Actions the search considers: all legal ones except no-effect items, unless
+## the slots are short or the dealer can steal (see the header).
 func search_actions(state: Dictionary) -> Array:
 	var actions: Array = []
-	var steal := dealer_can_steal(state)
+	var no_effect_ok: bool = no_effect_relevant(state) and state.get("seq_start", true)
 	for a in GM.player_actions(state):
-		if a["type"] == "item" and a["name"] in NO_EFFECT_ITEMS and not steal:
+		if a["type"] == "item" and a["name"] in NO_EFFECT_ITEMS and not no_effect_ok:
 			continue
 		actions.append(a)
 	return actions
 
 
-func _action_value(state: Dictionary, action: Dictionary, shots_only := false) -> float:
+func _action_value(state: Dictionary, action: Dictionary, shots_only := false, root := false) -> float:
 	var timed := objective == "value"
 	var total: float = -weights["time"] * action_seconds(action) if timed else 0.0
-	for o in GM.apply_player_action(state, action):
+	# Start of an own turn after this action (see the header)? Yes after a
+	# dealer turn, after a chance outcome and after a root action; after a
+	# no-effect item unchanged; after any other action of the player no.
+	var keep_start: bool = root or (state.get("seq_start", true) and action["type"] == "item" and action["name"] in NO_EFFECT_ITEMS)
+	var outs: Array = GM.apply_player_action(state, action)
+	var chance: bool = outs.size() > 1
+	for o in outs:
+		var dealer_moves: bool = o["state"]["turn"] == "dealer"
 		for r in DM.resolve(o["state"]):
+			r["state"]["seq_start"] = dealer_moves or keep_start or chance
 			var v: float = _shot_value(r["state"]) if shots_only else _value(r["state"])
 			if timed:
 				v -= weights["time"] * dealer_seconds(r["log"])
@@ -206,10 +298,44 @@ func _value(s: Dictionary) -> float:
 		best = _shot_value(s)
 	else:
 		best = -INF
-		for a in search_actions(s):
+		for a in _ordered(s, search_actions(s)):
 			best = maxf(best, _action_value(s, a))
 	_memo[key] = best
 	return best
+
+
+## Move order inside the tree (not at the root, where the order is the
+## tie-break): the right shot and the tempo items first, magnifier / phone last.
+func _ordered(s: Dictionary, actions: Array) -> Array:
+	var live: bool = not s["shells"].is_empty() and s["shells"][0] == GM.LIVE
+	var ranked: Array = []
+	for i in range(actions.size()):
+		ranked.append([_move_rank(s, actions[i], live), i, actions[i]])
+	ranked.sort()
+	var out: Array = []
+	for r in ranked:
+		out.append(r[2])
+	return out
+
+
+static func _move_rank(s: Dictionary, a: Dictionary, live: bool) -> int:
+	if a["type"] == "shoot":
+		if live:
+			return 0 if a["target"] == "dealer" else 5
+		return 0 if a["target"] == "self" else 4
+	var name: String = a["name"]
+	if name in NO_EFFECT_ITEMS:
+		return 6
+	match name:
+		GM.ITEM_HANDSAW:
+			return 1 if live and not s["sawed"] else 3
+		GM.ITEM_HANDCUFFS:
+			return 1
+		GM.ITEM_INVERTER:
+			return 1 if not live else 3
+		GM.ITEM_CIGARETTES, GM.ITEM_MEDICINE:
+			return 2 if s["hp_player"] < s["max_hp"] else 3
+	return 2
 
 
 ## Value of the rest of the round when the player only shoots (lower bound,
@@ -292,44 +418,36 @@ func _item_value(s: Dictionary, side: String, name: String) -> float:
 	return item_values.get(name, 0.0)
 
 
+## True if the next handout will not fit into the free slots.
+func slots_short(s: Dictionary) -> bool:
+	return next_round_items > 0 and 8 - s["items_player"].size() < next_round_items
+
+
+## True if using a magnifier / phone can change anything (slots or a steal).
+func no_effect_relevant(s: Dictionary) -> bool:
+	if _core:
+		return false
+	if not (dealer_can_steal(s) or slots_short(s)):
+		return false
+	for name in NO_EFFECT_ITEMS:
+		if name in s["items_player"]:
+			return true
+	return false
+
+
 static func dealer_can_steal(s: Dictionary) -> bool:
 	return GM.ITEM_ADRENALINE in s["items_dealer"]
 
 
 ## Memo key: an Array compared by value (much cheaper than a JSON string).
 ## The inner arrays are copies, so later changes to the state cannot alter it.
-static func state_key(s: Dictionary) -> Array:
+## The seq_start flag is part of the key only where it changes the actions.
+func state_key(s: Dictionary) -> Array:
 	var p: Array = s["items_player"].duplicate()
 	# The order matters only for what the dealer steals with adrenaline.
 	if not dealer_can_steal(s):
 		p.sort()
+	var start: bool = s.get("seq_start", true) or not no_effect_relevant(s)
 	return [s["shells"].duplicate(), s["hp_player"], s["hp_dealer"], p, s["items_dealer"].duplicate(),
 		s["player_cuffed"], s["player_breaks_next"], s["dealer_cuffed"], s["dealer_breaks_next"],
-		s["sawed"], s["wire_player"], s["wire_dealer"], s["dealer_known"].duplicate()]
-
-
-## Free discard: if the next handout will not fit, use a no-effect item
-## (magnifier / phone) at the first own turn of the round - the dealer may
-## fire the last shells, so waiting for the last shell can miss the chance.
-## The candidate that raises evaluate() most is used (in DoN this keeps a type
-## at its maximum, out of the pool, unless dropping it is still better).
-## Not while the dealer holds adrenaline: then the search handles these items.
-## Returns an item action or {}.
-func discard_for_slots(state: Dictionary) -> Dictionary:
-	if next_round_items <= 0 or 8 - state["items_player"].size() >= next_round_items:
-		return {}
-	if dealer_can_steal(state):
-		return {}
-	var base := evaluate(state)
-	var best := {}
-	var best_gain := 0.0001
-	for name in NO_EFFECT_ITEMS:
-		if not name in state["items_player"]:
-			continue
-		var s2: Dictionary = GM.copy(state)
-		s2["items_player"].erase(name)
-		var gain: float = evaluate(s2) - base
-		if gain > best_gain:
-			best_gain = gain
-			best = {"type": "item", "name": name}
-	return best
+		s["sawed"], s["wire_player"], s["wire_dealer"], s["dealer_known"].duplicate(), start]

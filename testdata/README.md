@@ -13,6 +13,10 @@ Recorded game states for checking the dealer model and the AutoPlay logic agains
 
 ## Recordings
 
+### `2026-11-21_autoplay-v0.6.3_don-target60000_x4_actions.jsonl` / `_states.jsonl`
+
+AutoPlay v0.6.3 (magnifier / phone discards inside the search) at 4x with `--autoplay-don-target=60000`, Steam closed: cycle 1 won at 43447 (double), cycle 2 won at 86894 (money taken), ending, menu, 3.6 minutes. 33 planner decisions, median 6 ms, slowest 1.3 s, one budget cut, no fallback search needed. Three rounds started with too few free slots for the next handout; all three won their batch, the bot used no magnifier / phone and no item was lost (in these rounds there was no magnifier / phone to discard, so the old rule would not have discarded either). All 32 decisions replay against the model.
+
 ### `2026-11-21_autoplay-v0.6.2_don-target60000_x4_actions.jsonl` / `_states.jsonl`
 
 AutoPlay v0.6.2 (fair search budget) at 4x with `--autoplay-don-target=60000`, Steam closed: cycle 1 won at 47102 (double), cycle 2 won at 94204 (money taken), ending, menu, 3.7 minutes. 31 planner decisions, median 4 ms, slowest 1.0 s; one decision used the budget split (8 shells, adrenaline on both sides). The only live shot with an unused saw was the lethal one at dealer 1 HP. All 35 decisions replay against the model.
