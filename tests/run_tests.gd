@@ -32,6 +32,7 @@ func _init() -> void:
 	_replay_tests()
 	print("== planner tests")
 	_planner_tests()
+	_planner_tie_tests()
 	print("== %d passed, %d failed" % [_passed, _failed])
 	quit(0 if _failed == 0 else 1)
 
@@ -358,3 +359,23 @@ func _planner_tests() -> void:
 	var ms := Time.get_ticks_msec() - t0
 	print("  worst case: %d ms, %d nodes, approximate=%s, best=%s (%.1f)" % [ms, big_r["nodes"], big_r["approximate"], _act_text(big_r["action"]), big_r["value"]])
 	_check("planner: worst case under 3 s", ms < 3000, "%d ms" % ms)
+
+
+func _planner_tie_tests() -> void:
+	# AutoPlay v0.2 run, t=178 s: certain win with saw; cigarettes at full HP
+	# were used first because every winning path was worth exactly WIN.
+	var r := _plan({"shells": ["live", "live", "blank", "blank", "blank", "blank", "live", "live"],
+		"hp_player": 6, "hp_dealer": 4, "max_hp": 6, "final_showdown": true, "dealer_cuffed": true,
+		"items_player": ["cigarettes", "cigarettes", "handsaw", "beer"],
+		"items_dealer": ["handcuffs", "handcuffs", "handcuffs", "handcuffs", "handcuffs", "magnifying glass", "beer", "handcuffs"]})
+	_check("planner: no cigarettes at full HP on a certain win", _act_text(r["action"]) != "item cigarettes", _alts(r))
+
+	# AutoPlay v0.2 run, t=119 s: dealer 2 HP, [live, blank], saw + cuffs.
+	# Saw + shot wins; the handcuffs are not needed.
+	r = _plan({"shells": ["live", "blank"], "hp_player": 2, "hp_dealer": 2,
+		"items_player": ["handcuffs", "handsaw", "beer", "cigarettes"]})
+	_check("planner: shortest winning path (saw, no cuffs)", _act_text(r["action"]) == "item handsaw", _alts(r))
+
+	# Dealer on 1 HP, live in the chamber: just shoot, no saw.
+	r = _plan({"shells": ["live", "blank"], "hp_dealer": 1, "items_player": ["handsaw", "cigarettes"]})
+	_check("planner: lethal shot without wasting the saw", _act_text(r["action"]) == "shoot dealer", _alts(r))

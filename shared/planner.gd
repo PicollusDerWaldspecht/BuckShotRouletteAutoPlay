@@ -33,6 +33,10 @@ var weights := {
 	"dealer_items": -0.6,     # dealer items count against us, but he uses them badly
 	"item_decay": 0.6,        # value factor for every further copy of an item
 	"next_handout": 1.0,      # weight of the expected value of the next handout
+	# Small cost per item use. Breaks ties towards the path with fewer items:
+	# with a certain win every path is worth WIN, and without it the search
+	# would use no-op items (e.g. cigarettes at full HP) on the way.
+	"item_use": 0.1,
 }
 ## Item maxima per side (amount_main / amount_active in DoN), Notion page 4.
 const ITEM_MAX_NORMAL := {
@@ -98,7 +102,7 @@ func search_actions(state: Dictionary) -> Array:
 
 
 func _action_value(state: Dictionary, action: Dictionary) -> float:
-	var total := 0.0
+	var total: float = -weights["item_use"] if action["type"] != "shoot" else 0.0
 	for o in GM.apply_player_action(state, action):
 		for r in DM.resolve(o["state"]):
 			total += o["p"] * r["p"] * _value(r["state"])
