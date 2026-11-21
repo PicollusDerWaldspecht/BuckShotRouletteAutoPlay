@@ -38,6 +38,11 @@ var weights := {
 	# with a certain win every path is worth WIN, and without it the search
 	# would use no-op items (e.g. cigarettes at full HP) on the way.
 	"item_use": 0.1,
+	# Item prognosis for the dealer: his next handout (same count, his own pool
+	# and free slots) counts against us like the items he already holds.
+	# 0 = off (v0.3.0 behaviour). Checked on fresh seeds 31 and 41 (400 attempts):
+	# SCORE 1.74 -> 1.65 and 2.13 -> 2.08 with 1.0; 2.0 was no better than off.
+	"dealer_handout": 1.0,
 }
 ## Item maxima per side (amount_main / amount_active in DoN), Notion page 4.
 const ITEM_MAX_NORMAL := {
@@ -147,6 +152,8 @@ func evaluate(s: Dictionary) -> float:
 	if next_round_items > 0:
 		var fits: int = mini(next_round_items, 8 - s["items_player"].size())
 		v += weights["next_handout"] * fits * expected_draw_value(s)
+		var fits_d: int = mini(next_round_items, 8 - s["items_dealer"].size())
+		v += weights["dealer_items"] * weights["dealer_handout"] * fits_d * expected_draw_value(s, "dealer")
 	return v
 
 
@@ -161,18 +168,18 @@ func inventory_value(s: Dictionary, side: String) -> float:
 	return total
 
 
-## Expected value of one more item for the player: uniform over the item types
-## the player can still draw (below their maximum), each at its marginal value.
-func expected_draw_value(s: Dictionary) -> float:
+## Expected value of one more item for a side: uniform over the item types
+## that side can still draw (below their maximum), each at its marginal value.
+func expected_draw_value(s: Dictionary, side := "player") -> float:
 	var maxima: Dictionary = ITEM_MAX_DON if s["endless"] else ITEM_MAX_NORMAL
 	var total := 0.0
 	var types := 0
 	for name in maxima:
-		var have: int = s["items_player"].count(name)
+		var have: int = s["items_" + side].count(name)
 		if have >= maxima[name]:
 			continue
 		types += 1
-		total += _item_value(s, "player", name) * pow(weights["item_decay"], have)
+		total += _item_value(s, side, name) * pow(weights["item_decay"], have)
 	return total / types if types > 0 else 0.0
 
 

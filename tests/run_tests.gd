@@ -35,6 +35,8 @@ func _init() -> void:
 	_planner_tie_tests()
 	print("== edge cases")
 	_edge_case_tests()
+	print("== prognosis")
+	_prognosis_tests()
 	print("== %d passed, %d failed" % [_passed, _failed])
 	quit(0 if _failed == 0 else 1)
 
@@ -455,3 +457,23 @@ func _edge_case_tests() -> void:
 	s = _state({"shells": ["live", "blank"], "hp_player": 1, "hp_dealer": 3, "max_hp": 6, "final_showdown": true, "wire_player": true})
 	r = _plan(s)
 	_check("edge: 1 HP, wire cut, live chamber -> shoot the dealer", _act_text(r["action"]) == "shoot dealer", _alts(r))
+
+
+func _prognosis_tests() -> void:
+	var planner = Planner.new()
+	planner.next_round_items = 4
+	var free_dealer := _state({"items_dealer": ["beer"]})
+	var full_dealer := _state({"items_dealer": ["beer", "beer", "beer", "beer", "magnifying glass", "magnifying glass", "magnifying glass", "magnifying glass"]})
+	var on_free: float = planner.evaluate(free_dealer)
+	var on_full: float = planner.evaluate(full_dealer)
+	planner.weights["dealer_handout"] = 0.0
+	var off_free: float = planner.evaluate(free_dealer)
+	var off_full: float = planner.evaluate(full_dealer)
+	# Free dealer slots: his upcoming items lower our score.
+	_check("prognosis: dealer handout counts against us", on_free < off_free - 1.0, "on %.2f off %.2f" % [on_free, off_free])
+	# Full dealer slots: his next draws are lost, the term is 0.
+	_check("prognosis: full dealer slots -> no dealer handout term", absf(on_full - off_full) < 0.001, "on %.2f off %.2f" % [on_full, off_full])
+	# Dealer draw value uses the dealer's own pool (cigarettes at max -> out).
+	planner.weights["dealer_handout"] = 1.0
+	var with_cigs := _state({"items_dealer": ["cigarettes", "cigarettes"]})
+	_check("prognosis: dealer pool follows his own maxima", absf(planner.expected_draw_value(with_cigs, "dealer") - planner.expected_draw_value(_state({}), "dealer")) > 0.01)
