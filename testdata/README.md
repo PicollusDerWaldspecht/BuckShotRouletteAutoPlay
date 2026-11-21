@@ -13,6 +13,10 @@ Recorded game states for checking the dealer model and the AutoPlay logic agains
 
 ## Recordings
 
+### `2026-11-21_autoplay-v0.5_don-2cycles_x3_actions.jsonl` / `_states.jsonl`
+
+AutoPlay v0.5.0 at 3x with `--autoplay-don-cycles=2`: DoN cycle 1 won (score 44252), doubled, cycle 2 won, money taken at 88504, ending, menu. 36 decisions replay against the model.
+
 ### `2026-11-21_autoplay-v0.4_don_x3_actions.jsonl` / `_states.jsonl`
 
 First Double or Nothing recording: AutoPlay v0.4.0 at 3x with `--autoplay-don` (pill bottle, yes, one DoN cycle, takes the money, ending, menu), 3 minutes. Covers the DoN items in the real game: the bot steals with adrenaline and uses the inverter; the dealer uses inverter, expired medicine, adrenaline (steals the bot's medicine) and the burner phone. All 22 decisions replay against the model.

@@ -10,7 +10,7 @@
   powershell -ExecutionPolicy Bypass -File tools\simulate.ps1 -Mode check -Attempts 300 -Seed 21 -Overrides '{"weights.hp_player":60}'
 #>
 param(
-    [ValidateSet("compare", "tune", "check")]
+    [ValidateSet("compare", "tune", "check", "don")]
     [string]$Mode = "compare",
     [int]$Attempts = 200,
     [int]$Seed = 1,
@@ -25,7 +25,7 @@ $exe = Join-Path $GameDir "Buckshot Roulette.exe"
 if (-not (Test-Path $exe)) { throw "Game exe not found: $exe" }
 
 $repoPath = $root.Replace('\', '/')
-$extra = if ($Mode -eq "check") { $Overrides } else { "$Sweeps" }
+$extra = if ($Mode -in @("check", "don")) { $Overrides } else { "$Sweeps" }
 & $exe --headless --script $script -- $Mode $Attempts $Seed $extra 2>&1 | ForEach-Object { "$_" } | Where-Object {
     $_ -match '^(==|  )' -or $_ -match 'SCRIPT ERROR|Parse Error' -or $_.Contains($repoPath)
 }

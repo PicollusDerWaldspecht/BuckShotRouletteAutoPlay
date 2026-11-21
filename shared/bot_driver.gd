@@ -24,7 +24,8 @@ extends Node
 ## Double or Nothing: launch with `-- --autoplay-don` and the bot takes the pill
 ## bottle in the bathroom and answers "yes" (EndlessMode.SetupEndless) before
 ## it goes through the door. Without it the normal game is played. At the end
-## of a DoN cycle the bot takes the money (no doubling yet).
+## of a DoN cycle the bot takes the money; with `--autoplay-don-cycles=N` it
+## doubles until N cycles are done (score x2 per cycle, a death loses all).
 ## Heaven (true death in the final showdown): the bot opens the door and
 ## presses Retry, so the game goes on.
 ## Test mode (for edge-case runs): `--autoplay-test=die-once,die-final` makes the
@@ -39,6 +40,7 @@ const SPEED_ARG := "--autoplay-speed="
 const DEFAULT_FAST_SPEED := 3.0
 const TEST_ARG := "--autoplay-test="
 const DON_ARG := "--autoplay-don"
+const DON_CYCLES_ARG := "--autoplay-don-cycles="
 const TEST_BATCH := {"die-once": 0, "die-final": 2}
 const STALL_MS := 120000              # real ms without an input phase (at 1x)
 const HEAVEN_SETTLE_MS := 1000
@@ -75,6 +77,8 @@ var _speed_applied := false
 var _timescale_manager: Node
 var _test_pending: Array = []         # test modes not done yet
 var _don := false
+var _don_cycles := 1
+var _don_cycles_done := 0
 var _test_forcing := ""               # test mode currently forcing a death
 var _busy_since_ms := 0
 var _stall_warned := false
@@ -108,6 +112,10 @@ func _ready() -> void:
 	_auto_start = AUTO_START_ARG in OS.get_cmdline_user_args()
 	_don = DON_ARG in OS.get_cmdline_user_args()
 	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with(DON_CYCLES_ARG):
+			_don = true
+			_don_cycles = maxi(1, int(arg.substr(DON_CYCLES_ARG.length())))
+	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with(SPEED_ARG):
 			_speed = clampf(float(arg.substr(SPEED_ARG.length())), 1.0, 8.0)
 			_speed_on = _speed > 1.0
@@ -119,7 +127,7 @@ func _ready() -> void:
 		ProjectSettings.globalize_path(_log_path),
 		(" | auto start from menu: on" if _auto_start else "") + (" | speed x%.1f (F10)" % _speed if _speed_on else "")
 			+ (" | TEST MODE: %s" % ",".join(PackedStringArray(_test_pending)) if not _test_pending.is_empty() else "")
-			+ (" | Double or Nothing" if _don else ""),
+			+ (" | Double or Nothing, %d cycle(s)" % _don_cycles if _don else ""),
 	], log_name)
 
 
@@ -301,10 +309,14 @@ func _act(phase: String) -> bool:
 		"steal":
 			return _steal()
 		"double_or_nothing":
-			if not decline_double_or_nothing:
-				return false
-			inter.InteractWith("double no")
-			_log_action(phase, "take the money", "no doubling yet: one Double or Nothing cycle per run")
+			_don_cycles_done += 1
+			var score: int = int(_prop_or(_reader.rm, "endscore", 0))
+			if _don and _don_cycles_done < _don_cycles:
+				inter.InteractWith("double yes")
+				_log_action(phase, "double (score %d)" % score, "cycle %d of %d done (%s)" % [_don_cycles_done, _don_cycles, DON_CYCLES_ARG])
+			else:
+				inter.InteractWith("double no")
+				_log_action(phase, "take the money (score %d)" % score, "cycle %d of %d done" % [_don_cycles_done, _don_cycles])
 		"ending_latch_left":
 			inter.InteractWith("latch left")
 			_log_action(phase, "open latch left", "")
@@ -389,3 +401,10 @@ func _log_action(phase: String, action: String, reason: String, state: Dictionar
 			line["details"] = details
 		_log_file.store_line(JSON.stringify(line))
 		_log_file.flush()
+
+
+func _prop_or(obj: Object, prop: String, fallback):
+	if obj == null or not (prop in obj):
+		return fallback
+	var v = obj.get(prop)
+	return fallback if v == null else v

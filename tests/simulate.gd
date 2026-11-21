@@ -13,6 +13,9 @@ extends SceneTree
 ##   compare <attempts> <seed>        simple rules vs planner, all 3 batches
 ##   tune <attempts> <seed> [rounds]  coordinate search over the planner weights
 ##                                    on batches 2 and 3; prints the best set
+##   don <attempts> <seed> [json]     Double or Nothing: whole cycles of 3 random
+##                                    batches (RoundManager.GenerateRandomBatches),
+##                                    simple rules vs planner (with overrides)
 ##   check <attempts> <seed> <json>   planner defaults vs the given overrides
 ##                                    (e.g. {"weights.hp_player":60}) on batches 2+3
 ##
@@ -25,6 +28,7 @@ var GM
 var DM
 var Planner
 var rng := RandomNumberGenerator.new()
+var _don := false
 
 # Normal game rounds per batch (Notion page 1): [live, blank, items].
 const BATCHES := [
@@ -34,6 +38,9 @@ const BATCHES := [
 ]
 # Normal game item maxima (amount_main); other items never drop.
 const ITEM_MAX := {"handsaw": 8, "magnifying glass": 8, "beer": 8, "cigarettes": 2, "handcuffs": 8}
+# Double or Nothing item maxima (amount_don).
+const ITEM_MAX_DON := {"handsaw": 3, "magnifying glass": 3, "beer": 2, "cigarettes": 1, "handcuffs": 1,
+	"expired medicine": 1, "burner phone": 1, "adrenaline": 2, "inverter": 8}
 const MAX_ROUNDS := 30   # safety stop for one batch attempt
 
 # Parameters the tuner may change: [planner field, key or "" for a weight].
@@ -56,6 +63,9 @@ func _init() -> void:
 	var seed := int(args[2]) if args.size() > 2 else 1
 	if mode == "tune":
 		_tune(attempts, seed, int(args[3]) if args.size() > 3 else 1)
+	elif mode == "don":
+		_don = true
+		_don_compare(attempts, seed, JSON.parse_string(args[3]) if args.size() > 3 else {})
 	elif mode == "check":
 		_check_overrides(attempts, seed, JSON.parse_string(args[3]) if args.size() > 3 else {})
 	else:
@@ -102,6 +112,74 @@ func _run(policy: String, overrides: Dictionary, batches: Array, attempts: int, 
 		all_win *= sums["win"]
 		score += 50.0 * (1.0 - sums["win"]) + sums["damage"] + 5.0 * sums["one_hp"] + 2.0 * sums["lost"]
 	return {"per_batch": per_batch, "batches": batches, "all_win": all_win, "score": score}
+
+
+# --- Double or Nothing ------------------------------------------------------------
+
+## RoundManager.GenerateRandomBatches for one batch: per round HP 2-4 (only
+## round 0 counts), 2-8 shells with live = max(1, total / 2), 2-5 items.
+func _don_batch() -> Dictionary:
+	var rounds: Array = []
+	var hp := 0
+	for i in range(5):
+		var h := rng.randi_range(2, 4)
+		var total := rng.randi_range(2, 8)
+		var live := maxi(1, total / 2)
+		var items := rng.randi_range(2, 5)
+		if i == 0:
+			hp = h
+		rounds.append([live, total - live, items])
+	return {"hp": hp, "rounds": rounds}
+
+
+func _don_compare(attempts: int, seed: int, overrides: Dictionary) -> void:
+	print("== Double or Nothing: %d cycles (3 batches each), seed %d, planner overrides %s" % [attempts, seed, JSON.stringify(overrides)])
+	for policy in ["simple", "planner"]:
+		var t0 := Time.get_ticks_msec()
+		var m := _run_don(policy, overrides if policy == "planner" else {}, attempts, seed)
+		var surv := PackedStringArray()
+		for n in [1, 2, 3, 5, 10]:
+			surv.append("%d: %.1f %%" % [n, pow(m["cycle_win"], n) * 100.0])
+		print("  %-8s | cycle won %5.1f %% | batch win %5.1f %% | dmg/batch %.2f | item uses/cycle %.1f | lost/cycle %.2f | survive N cycles %s | SCORE %.2f | %d ms" % [
+			policy, m["cycle_win"] * 100.0, m["batch_win"] * 100.0, m["damage"], m["item_uses"], m["lost"], ", ".join(surv), m["score"], Time.get_ticks_msec() - t0])
+
+
+## Plays `attempts` DoN cycles. All 3 batch configs of a cycle are drawn first,
+## so every policy plays the same batches (common random numbers).
+func _run_don(policy: String, overrides: Dictionary, attempts: int, seed: int) -> Dictionary:
+	var cycles_won := 0
+	var batches_won := 0
+	var batches_played := 0
+	var damage := 0.0
+	var item_uses := 0.0
+	var lost := 0.0
+	var one_hp := 0.0
+	for i in range(attempts):
+		rng.seed = seed * 100003 + i
+		var cfgs: Array = [_don_batch(), _don_batch(), _don_batch()]
+		var won_all := true
+		for b in range(3):
+			var res := _play_batch(b, policy, overrides, cfgs[b])
+			batches_played += 1
+			damage += res["damage"]
+			item_uses += res["item_uses"]
+			lost += res["lost"]
+			one_hp += res["one_hp"]
+			if not res["won"]:
+				won_all = false
+				break
+			batches_won += 1
+		if won_all:
+			cycles_won += 1
+	var deaths: float = attempts - cycles_won
+	return {
+		"cycle_win": float(cycles_won) / attempts,
+		"batch_win": float(batches_won) / batches_played,
+		"damage": damage / batches_played,
+		"item_uses": item_uses / attempts,
+		"lost": lost / attempts,
+		"score": (50.0 * deaths + damage + 5.0 * one_hp + 2.0 * lost) / attempts,
+	}
 
 
 # --- check ----------------------------------------------------------------------
@@ -172,8 +250,8 @@ func _apply(planner, overrides: Dictionary) -> void:
 
 # --- one batch ----------------------------------------------------------------
 
-func _play_batch(b: int, policy: String, overrides: Dictionary) -> Dictionary:
-	var batch: Dictionary = BATCHES[b]
+func _play_batch(b: int, policy: String, overrides: Dictionary, cfg := {}) -> Dictionary:
+	var batch: Dictionary = cfg if not cfg.is_empty() else BATCHES[b]
 	var hp_p: int = batch["hp"]
 	var hp_d: int = batch["hp"]
 	var items_p: Array = []
@@ -181,16 +259,16 @@ func _play_batch(b: int, policy: String, overrides: Dictionary) -> Dictionary:
 	var wire_p := false
 	var wire_d := false
 	var round_i := 0
-	var res := {"won": false, "damage": 0, "one_hp": 0, "lost": 0}
+	var res := {"won": false, "damage": 0, "one_hp": 0, "lost": 0, "item_uses": 0}
 	for n in range(MAX_ROUNDS):
-		var cfg: Array = batch["rounds"][mini(round_i, 4)]
+		var rcfg: Array = batch["rounds"][mini(round_i, 4)]
 		var no_saw: bool = round_i == 0 and batch["hp"] == 2
-		res["lost"] += _hand_out(items_p, cfg[2], no_saw)
-		_hand_out(items_d, cfg[2], no_saw)
+		res["lost"] += _hand_out(items_p, rcfg[2], no_saw)
+		_hand_out(items_d, rcfg[2], no_saw)
 		var shells: Array = []
-		for i in range(cfg[0]):
+		for i in range(rcfg[0]):
 			shells.append("live")
-		for i in range(cfg[1]):
+		for i in range(rcfg[1]):
 			shells.append("blank")
 		_shuffle(shells)
 		var known: Array = []
@@ -201,14 +279,15 @@ func _play_batch(b: int, policy: String, overrides: Dictionary) -> Dictionary:
 			"items_player": items_p.duplicate(), "items_dealer": items_d.duplicate(),
 			"player_cuffed": false, "player_breaks_next": false,
 			"dealer_cuffed": false, "dealer_breaks_next": false,
-			"sawed": false, "final_showdown": b == 2,
+			"sawed": false, "final_showdown": b == 2 and not _don,
 			"wire_player": wire_p, "wire_dealer": wire_d,
-			"endless": false, "dealer_known": known, "turn": "player", "result": "",
+			"endless": _don, "dealer_known": known, "turn": "player", "result": "",
 		}
 		var next_items: int = batch["rounds"][mini(round_i + 1, 4)][2]
 		var played := _play_round(s, policy, next_items, overrides)
 		s = played["state"]
 		res["damage"] += played["damage"]
+		res["item_uses"] += played["item_uses"]
 		if s["result"] == "dealer_dead":
 			res["won"] = true
 			return res
@@ -231,6 +310,7 @@ func _play_round(s: Dictionary, policy: String, next_items: int, overrides: Dict
 	_apply(planner, overrides)
 	planner.next_round_items = next_items
 	var damage := 0
+	var item_uses := 0
 	for step in range(200):
 		if s["result"] != "":
 			break
@@ -239,9 +319,11 @@ func _play_round(s: Dictionary, policy: String, next_items: int, overrides: Dict
 			s = _sample(DM.resolve(s))
 		else:
 			var action: Dictionary = _simple(s) if policy == "simple" else _planned(planner, s)
+			if action["type"] != "shoot":
+				item_uses += 1
 			s = _sample(GM.apply_player_action(s, action))
 		damage += maxi(0, before - s["hp_player"])
-	return {"state": s, "damage": damage}
+	return {"state": s, "damage": damage, "item_uses": item_uses}
 
 
 func _planned(planner, s: Dictionary) -> Dictionary:
@@ -272,8 +354,9 @@ func _hand_out(items: Array, count: int, no_saw: bool) -> int:
 		if items.size() >= 8:
 			return count - i
 		var pool: Array = []
-		for name in ITEM_MAX:
-			if items.count(name) < ITEM_MAX[name] and not (no_saw and name == "handsaw"):
+		var maxima: Dictionary = ITEM_MAX_DON if _don else ITEM_MAX
+		for name in maxima:
+			if items.count(name) < maxima[name] and not (no_saw and name == "handsaw"):
 				pool.append(name)
 		items.append(pool[rng.randi_range(0, pool.size() - 1)])
 	return 0
