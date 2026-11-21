@@ -18,7 +18,19 @@ extends SceneTree
 ##                                    simple rules vs planner (with overrides)
 ##   deaths <attempts> <seed> [json]  DoN cycles with the planner; every death is
 ##                                    printed with its fatal round and, per decision,
-##                                    the best possible and the chosen survival chance
+##                                    the best possible and the chosen survival chance,
+##                                    the survival chance of small changes of the fatal
+##                                    round's start state (1 HP more, an item of the
+##                                    round before kept, ...) and one line
+##                                    "DEATHJSON {...}" with all rounds of the batch
+##   lookahead <file> <death> <round> <decision> <samples> [seed]
+##                                    counterfactual: in a death recorded by "deaths"
+##                                    (file with its DEATHJSON lines, death index,
+##                                    round index in that batch (negative = from the
+##                                    end), player decision index), plays every root
+##                                    move and then the planner to the end of the batch,
+##                                    <samples> times with the same random numbers per
+##                                    move; prints how often the batch is survived
 ##   check <attempts> <seed> <json>   planner defaults vs the given overrides
 ##                                    (e.g. {"weights.hp_player":60}) on batches 2+3
 ##
@@ -67,7 +79,7 @@ func _init() -> void:
 	Planner = load(root.path_join("shared/planner.gd"))
 	var args := OS.get_cmdline_user_args()
 	var mode: String = args[0] if args.size() > 0 else "compare"
-	var attempts := int(args[1]) if args.size() > 1 else 200
+	var attempts := int(args[1]) if args.size() > 1 and args[1].is_valid_int() else 200
 	var seed := int(args[2]) if args.size() > 2 else 1
 	if mode == "tune":
 		_tune(attempts, seed, int(args[3]) if args.size() > 3 else 1)
@@ -78,6 +90,9 @@ func _init() -> void:
 		_don = true
 		_record = true
 		_deaths(attempts, seed, JSON.parse_string(args[3]) if args.size() > 3 else {})
+	elif mode == "lookahead":
+		_don = true
+		_lookahead(args[1], int(args[2]), int(args[3]), int(args[4]), int(args[5]), int(args[6]) if args.size() > 6 else 1)
 	elif mode == "check":
 		_check_overrides(attempts, seed, JSON.parse_string(args[3]) if args.size() > 3 else {})
 	else:
@@ -253,7 +268,109 @@ func _deaths(attempts: int, seed: int, overrides: Dictionary) -> void:
 		else:
 			luck_only += 1
 		print("   => survival chance at the first decision of the fatal round: %.3f; largest gap chosen vs best: %.3f" % [round_start_smax, worst_gap])
+		var sens := _sensitivity(d)
+		var parts := PackedStringArray()
+		for k in sens:
+			parts.append("%s %.3f" % [k, sens[k]])
+		print("   => fatal round start, survival if: " + ", ".join(parts))
+		var rec := {"cycle": d["cycle"], "batch": d["batch"], "round": d["round"], "cfg": d["cfg"], "rounds": d["rounds"],
+			"smax_start": round_start_smax, "worst_gap": worst_gap, "sensitivity": sens}
+		print("DEATHJSON " + JSON.stringify(rec))
 	print("== summary: %d deaths, %d with a riskier-than-needed decision, %d where every decision was the safest" % [deaths.size(), avoidable, luck_only])
+
+
+## Survival chance (best play) of the fatal round's start state and of small
+## changes of it: one HP more, the dealer one HP less, each item type the player
+## used in the round before kept (if a slot is free).
+func _sensitivity(d: Dictionary) -> Dictionary:
+	var rounds: Array = d["rounds"]
+	var last: Dictionary = rounds[rounds.size() - 1]
+	var base: Dictionary = last["start"]
+	var sp = Planner.new()
+	sp.objective = "survival"
+	sp.next_round_items = last["next_items"]
+	var out := {"as played": sp.best_action(base)["value"]}
+	if base["hp_player"] < base["max_hp"]:
+		var v: Dictionary = GM.copy(base)
+		v["hp_player"] += 1
+		out["1 HP more"] = sp.best_action(v)["value"]
+	if base["hp_dealer"] > 1:
+		var v: Dictionary = GM.copy(base)
+		v["hp_dealer"] -= 1
+		out["dealer 1 HP less"] = sp.best_action(v)["value"]
+	if rounds.size() >= 2:
+		var used := {}
+		for e in rounds[rounds.size() - 2]["trace"]:
+			if e["kind"] == "player" and e["action"]["type"] in ["item", "steal"]:
+				used[e["action"]["name"]] = true
+		for name in used:
+			if base["items_player"].size() < 8:
+				var v: Dictionary = GM.copy(base)
+				v["items_player"].append(name)
+				out["kept " + name] = sp.best_action(v)["value"]
+	return out
+
+
+# --- lookahead (counterfactual rollouts) ------------------------------------------
+
+func _lookahead(path: String, death_i: int, round_pos: int, decision_i: int, samples: int, seed: int) -> void:
+	var deaths: Array = []
+	var f := FileAccess.open(path, FileAccess.READ)
+	while f != null and not f.eof_reached():
+		var line := f.get_line().strip_edges()
+		var at := line.find("DEATHJSON ")
+		if at >= 0:
+			deaths.append(JSON.parse_string(line.substr(at + 10)))
+	var d: Dictionary = deaths[death_i]
+	var rounds: Array = d["rounds"]
+	var rr: Dictionary = rounds[round_pos if round_pos >= 0 else rounds.size() + round_pos]
+	var decisions: Array = []
+	for e in rr["trace"]:
+		if e["kind"] == "player":
+			decisions.append(e)
+	var dec: Dictionary = decisions[decision_i]
+	var st: Dictionary = _fix_types(dec["state"])
+	var batch: Dictionary = d["cfg"]
+	var b: int = int(d["batch"])
+	var round_i: int = int(rr["round"])
+	var planner = Planner.new()
+	planner.next_round_items = int(rr["next_items"])
+	var r: Dictionary = planner.best_action(st)
+	print("== lookahead: death %d (cycle %d, batch %d), round %d, decision %d of %d, %d samples, seed %d" % [death_i, int(d["cycle"]), b + 1, round_i, decision_i, decisions.size(), samples, seed])
+	print("   state: HP %d v %d [%s] P:%s D:%s | played: %s" % [st["hp_player"], st["hp_dealer"], _seq(st["shells"]), _short(st["items_player"]), _short(st["items_dealer"]), _act(dec["action"])])
+	for alt in r["alternatives"]:
+		var a: Dictionary = alt["action"]
+		var survived := 0
+		for k in range(samples):
+			rng.seed = seed * 1000003 + k
+			if _rollout(st, a, b, batch, round_i, int(rr["next_items"])):
+				survived += 1
+		var pr := float(survived) / samples
+		var ci := 1.96 * sqrt(pr * (1.0 - pr) / samples)
+		print("   LA %-28s planner value %8.2f | batch survived %5.1f %% +- %4.1f%s" % [_act(a), alt["value"], pr * 100.0, ci * 100.0, "   (played)" if _act(a) == _act(dec["action"]) else ""])
+
+
+## One sample: the given move, then the planner to the end of the batch.
+## True if the player is alive when the batch ends (dealer dead).
+func _rollout(st: Dictionary, a: Dictionary, b: int, batch: Dictionary, round_i: int, next_items: int) -> bool:
+	var s: Dictionary = _sample_o(GM.apply_player_action(GM.copy(st), a))["state"]
+	var played := _play_round(s, "planner", next_items, {})
+	s = played["state"]
+	if s["result"] == "player_dead":
+		return false
+	if s["result"] == "dealer_dead":
+		return true
+	var res := _play_rounds(b, "planner", {}, batch, round_i + 1, s["hp_player"], s["hp_dealer"],
+		s["items_player"], s["items_dealer"], s["wire_player"], s["wire_dealer"])
+	return res["won"]
+
+
+## JSON gives floats for ints; the model compares HP etc. as ints.
+func _fix_types(st: Dictionary) -> Dictionary:
+	var s: Dictionary = st.duplicate(true)
+	for k in ["hp_player", "hp_dealer", "max_hp"]:
+		s[k] = int(s[k])
+	return s
 
 
 func _seq(shells: Array) -> String:
@@ -344,14 +461,13 @@ func _apply(planner, overrides: Dictionary) -> void:
 
 func _play_batch(b: int, policy: String, overrides: Dictionary, cfg := {}) -> Dictionary:
 	var batch: Dictionary = cfg if not cfg.is_empty() else BATCHES[b]
-	var hp_p: int = batch["hp"]
-	var hp_d: int = batch["hp"]
-	var items_p: Array = []
-	var items_d: Array = []
-	var wire_p := false
-	var wire_d := false
-	var round_i := 0
-	var res := {"won": false, "damage": 0, "one_hp": 0, "lost": 0, "item_uses": 0, "seconds": 0.0}
+	return _play_rounds(b, policy, overrides, batch, 0, batch["hp"], batch["hp"], [], [], false, false)
+
+
+## Plays the batch from round round_i on (start of that round: handout, shells).
+func _play_rounds(b: int, policy: String, overrides: Dictionary, batch: Dictionary, round_i: int,
+		hp_p: int, hp_d: int, items_p: Array, items_d: Array, wire_p: bool, wire_d: bool) -> Dictionary:
+	var res := {"won": false, "damage": 0, "one_hp": 0, "lost": 0, "item_uses": 0, "seconds": 0.0, "rounds": []}
 	for n in range(MAX_ROUNDS):
 		var rcfg: Array = batch["rounds"][mini(round_i, 4)]
 		var no_saw: bool = round_i == 0 and batch["hp"] == 2
@@ -376,12 +492,14 @@ func _play_batch(b: int, policy: String, overrides: Dictionary, cfg := {}) -> Di
 			"endless": _don, "dealer_known": known, "turn": "player", "result": "",
 		}
 		var next_items: int = batch["rounds"][mini(round_i + 1, 4)][2]
+		var start: Dictionary = GM.copy(s) if _record else {}
 		var played := _play_round(s, policy, next_items, overrides)
 		s = played["state"]
 		if _record:
 			res["trace"] = played["trace"]
 			res["cfg"] = batch
 			res["round"] = round_i
+			res["rounds"].append({"round": round_i, "next_items": next_items, "start": start, "trace": played["trace"], "end": GM.copy(s)})
 		res["damage"] += played["damage"]
 		res["item_uses"] += played["item_uses"]
 		res["seconds"] += played["seconds"]
