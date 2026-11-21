@@ -10,8 +10,8 @@
 
 | Mod | Status | What it does |
 |---|---|---|
-| `BuckshotAutoPlay-AutoPlay` | v0.1.0 | The bot. Reads the full game state and picks every move with an Expectimax search against a model of the dealer. Normal game only for now (Double or Nothing is declined). |
-| `BuckshotAutoPlay-InputTest` | v0.4.0 | Debug mod: plays with a simple rule set, to check that the game can be controlled from a mod. Not the real strategy. |
+| `BuckshotAutoPlay-AutoPlay` | v0.2.0 | The bot. Reads the full game state and picks every move with an Expectimax search against a model of the dealer. Normal game only for now (Double or Nothing is declined). |
+| `BuckshotAutoPlay-InputTest` | v0.5.0 | Debug mod: plays with a simple rule set, to check that the game can be controlled from a mod. Not the real strategy. |
 | `BuckshotAutoPlay-StateLogger` | v0.2.2 | Optional debugging tool: read-only logger for the game state. Changes nothing in the game. Useful to record manual games, e.g. to check the documented dealer logic. |
 
 **AutoPlay and InputTest are both bots: install only one of them at a time** (the build script refuses to install both). The StateLogger can run next to either.
@@ -28,10 +28,11 @@ Both use the shared driver `shared/bot_driver.gd`; only the decision rule differ
   "Buckshot Roulette.exe" -- --autoplay-start
   ```
 - Do not launch `res://scenes/main.tscn` directly: only the menu sets the game language, so formatted texts (shell count, "NAME WINS!") break.
+- Faster: add `--autoplay-speed=3` (1 to 8), e.g. `"Buckshot Roulette.exe" -- --autoplay-start --autoplay-speed=3`, or press **F10** in game to toggle between normal speed and the chosen speed (3 if none was given). A full game takes about 3.5 minutes at 3x instead of about 10.
 - **F9** pauses / resumes the bot.
 - Actions go to `modloader.log` and to `%APPDATA%\Godot\app_userdata\Buckshot Roulette\autoplay\<autoplay|inputtest>_actions_<date>T<time>.jsonl` (one file per game launch). AutoPlay logs every decision with its expected value and the values of the alternatives.
 
-AutoPlay (`autoplay_policy.gd` + `shared/planner.gd`): Expectimax over the current round. Player moves are maximised, the dealer's turns come from the dealer model with their probabilities (coin flips, medicine, phone). Round ends are scored by HP, items on both sides and free slots for the next handout. Magnifier and burner phone tell the bot nothing new; they are only used as free discards when the next handout would not fit.
+AutoPlay (`autoplay_policy.gd` + `shared/planner.gd`): Expectimax over the current round. Player moves are maximised, the dealer's turns come from the dealer model with their probabilities (coin flips, medicine, phone). Round ends are scored by HP, items on both sides (each further copy of an item counts less) and the next handout: every item that will fit is worth an average draw from the current pool (uniform over item types below their maximum). Magnifier and burner phone tell the bot nothing new; they are used as free discards at the first own turn of a round when the next handout would not fit. A surplus beer can be used up to make room when that does not hurt the round. In Double or Nothing, holding a type at its maximum keeps it out of the pool, which the scoring rewards.
 
 InputTest (`simple_policy.gd`): cigarettes below max HP; chamber live → handsaw, handcuffs, shoot the dealer; chamber blank → shoot yourself.
 

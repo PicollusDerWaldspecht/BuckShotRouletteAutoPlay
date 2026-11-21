@@ -13,6 +13,10 @@ Recorded game states for checking the dealer model and the AutoPlay logic agains
 
 ## Recordings
 
+### `2026-11-21_autoplay-v0.2_x3_full-win_actions.jsonl` / `_states.jsonl`
+
+AutoPlay v0.2.0 at 3x speed (`--autoplay-speed=3`) from the menu: all 3 batches won without dying in 3.5 minutes. New slot handling: magnifier discarded at the first own turn of a round (8 shells left) so the next handout fits; no item lost to full slots (the only empty grab is the spook event).
+
 ### `2026-11-21_autoplay_full-win_actions.jsonl` / `_states.jsonl`
 
 Normal game played by AutoPlay v0.1.0 (Expectimax) from the menu, all 3 batches won without dying, then the ending and back to the menu. 27 player decisions; each search decision has `details` with the expected value, the alternatives, node count and time (max 14 ms). Includes moves the simple rules never make: a blank fired at the dealer when only blanks are left (he wastes his handcuffs), beer to eject a live, magnifier used as a free discard to make room for the next handout.

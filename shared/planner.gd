@@ -10,6 +10,13 @@ extends RefCounted
 ## Magnifying glass and burner phone give the bot nothing it does not already
 ## know, so the search ignores them; they are only used as free discards to
 ## make room in the slots (see discard_for_slots()).
+##
+## Items: each further copy of the same item counts less (item_decay). The
+## next handout is part of the score: every item that will fit is worth what an
+## average draw from the current pool is worth (uniform over item types below
+## their maximum, ItemManager.GrabItem). So free slots have value, a surplus
+## beer may be used up to make room, and in Double or Nothing holding a type at
+## its maximum (taking it out of the pool) is rewarded.
 
 const GM = preload("game_model.gd")
 const DM = preload("dealer_model.gd")
@@ -24,7 +31,16 @@ var weights := {
 	"hp_dealer": -30.0,
 	"one_hp": -25.0,          # extra penalty for ending a round on 1 HP
 	"dealer_items": -0.6,     # dealer items count against us, but he uses them badly
-	"missing_slot": -4.0,     # per item of the next handout that will not fit
+	"item_decay": 0.6,        # value factor for every further copy of an item
+	"next_handout": 1.0,      # weight of the expected value of the next handout
+}
+## Item maxima per side (amount_main / amount_active in DoN), Notion page 4.
+const ITEM_MAX_NORMAL := {
+	GM.ITEM_HANDSAW: 8, GM.ITEM_MAGNIFIER: 8, GM.ITEM_BEER: 8, GM.ITEM_CIGARETTES: 2, GM.ITEM_HANDCUFFS: 8,
+}
+const ITEM_MAX_DON := {
+	GM.ITEM_HANDSAW: 3, GM.ITEM_MAGNIFIER: 3, GM.ITEM_BEER: 2, GM.ITEM_CIGARETTES: 1, GM.ITEM_HANDCUFFS: 1,
+	GM.ITEM_MEDICINE: 1, GM.ITEM_PHONE: 1, GM.ITEM_ADRENALINE: 2, GM.ITEM_INVERTER: 8,
 }
 ## Value of keeping an item for later rounds.
 var item_values := {
@@ -121,14 +137,38 @@ func evaluate(s: Dictionary) -> float:
 	var v: float = weights["hp_player"] * s["hp_player"] + weights["hp_dealer"] * s["hp_dealer"]
 	if s["hp_player"] == 1:
 		v += weights["one_hp"]
-	for name in s["items_player"]:
-		v += _item_value(s, "player", name)
-	for name in s["items_dealer"]:
-		v += weights["dealer_items"] * _item_value(s, "dealer", name)
+	v += inventory_value(s, "player")
+	v += weights["dealer_items"] * inventory_value(s, "dealer")
 	if next_round_items > 0:
-		var free: int = 8 - s["items_player"].size()
-		v += weights["missing_slot"] * maxi(0, next_round_items - free)
+		var fits: int = mini(next_round_items, 8 - s["items_player"].size())
+		v += weights["next_handout"] * fits * expected_draw_value(s)
 	return v
+
+
+## Sum of item values with diminishing returns for further copies.
+func inventory_value(s: Dictionary, side: String) -> float:
+	var counts := {}
+	var total := 0.0
+	for name in s["items_" + side]:
+		var k: int = counts.get(name, 0)
+		total += _item_value(s, side, name) * pow(weights["item_decay"], k)
+		counts[name] = k + 1
+	return total
+
+
+## Expected value of one more item for the player: uniform over the item types
+## the player can still draw (below their maximum), each at its marginal value.
+func expected_draw_value(s: Dictionary) -> float:
+	var maxima: Dictionary = ITEM_MAX_DON if s["endless"] else ITEM_MAX_NORMAL
+	var total := 0.0
+	var types := 0
+	for name in maxima:
+		var have: int = s["items_player"].count(name)
+		if have >= maxima[name]:
+			continue
+		types += 1
+		total += _item_value(s, "player", name) * pow(weights["item_decay"], have)
+	return total / types if types > 0 else 0.0
 
 
 func _item_value(s: Dictionary, side: String, name: String) -> float:
@@ -145,16 +185,25 @@ static func state_key(s: Dictionary) -> String:
 		s["sawed"], s["wire_player"], s["wire_dealer"], s["dealer_known"]])
 
 
-## Free discard before the round ends: if the next handout will not fit,
-## use a no-effect item (magnifier / phone) while it is still our turn on the
-## last shell. Returns an item action or {}.
+## Free discard: if the next handout will not fit, use a no-effect item
+## (magnifier / phone) at the first own turn of the round - the dealer may
+## fire the last shells, so waiting for the last shell can miss the chance.
+## The candidate that raises evaluate() most is used (in DoN this keeps a type
+## at its maximum, out of the pool, unless dropping it is still better).
+## Returns an item action or {}.
 func discard_for_slots(state: Dictionary) -> Dictionary:
-	if next_round_items <= 0 or state["shells"].size() != 1:
+	if next_round_items <= 0 or 8 - state["items_player"].size() >= next_round_items:
 		return {}
-	var free: int = 8 - state["items_player"].size()
-	if free >= next_round_items:
-		return {}
+	var base := evaluate(state)
+	var best := {}
+	var best_gain := 0.0001
 	for name in NO_EFFECT_ITEMS:
-		if name in state["items_player"]:
-			return {"type": "item", "name": name}
-	return {}
+		if not name in state["items_player"]:
+			continue
+		var s2: Dictionary = GM.copy(state)
+		s2["items_player"].erase(name)
+		var gain: float = evaluate(s2) - base
+		if gain > best_gain:
+			best_gain = gain
+			best = {"type": "item", "name": name}
+	return best

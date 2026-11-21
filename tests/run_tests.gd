@@ -313,6 +313,38 @@ func _planner_tests() -> void:
 	planner.next_round_items = 1
 	_check("planner: no discard when slots suffice", planner.discard_for_slots(s).is_empty())
 
+	# AutoPlay run, batch 3 round 2: 6 items (4 beer, 2 magnifier), 4 coming,
+	# three shells left that the dealer may fire. Discard now, not on the last shell.
+	planner = Planner.new()
+	planner.next_round_items = 4
+	s = _state({"shells": ["blank", "blank", "blank"], "max_hp": 6, "hp_player": 5,
+		"items_player": ["beer", "beer", "beer", "magnifying glass", "beer", "magnifying glass"]})
+	_check("planner: discard at the first own turn of the round", planner.discard_for_slots(s).get("name", "") == "magnifying glass", str(planner.discard_for_slots(s)))
+
+	# Only useful items: nothing to discard for free.
+	s = _state({"shells": ["blank", "live"], "items_player": ["handsaw", "handcuffs", "beer", "cigarettes", "handsaw", "handcuffs", "beer", "cigarettes"]})
+	_check("planner: no free discard without magnifier / phone", planner.discard_for_slots(s).is_empty())
+
+	# A surplus beer is worth less than the slot it frees: on the last (blank)
+	# shell with 8 items, beer ends the round just like the shot but makes room.
+	s = _state({"shells": ["blank"], "items_player": ["beer", "beer", "beer", "beer", "beer", "handcuffs", "handsaw", "handcuffs"]})
+	r = planner.best_action(s)
+	_check("planner: surplus beer makes room for the handout", _act_text(r["action"]) == "item beer", _alts(r))
+
+	# Diminishing returns: the 5th beer is worth much less than the 1st.
+	var one: float = planner.inventory_value(_state({"items_player": ["beer"]}), "player")
+	var five: float = planner.inventory_value(_state({"items_player": ["beer", "beer", "beer", "beer", "beer"]}), "player")
+	_check("planner: further copies count less", five < one * 3.0 and five > one, "%.1f vs %.1f" % [one, five])
+
+	# DoN: a type held at its maximum is out of the pool -> better draws.
+	var don := _state({"endless": true, "items_player": ["magnifying glass", "magnifying glass", "magnifying glass", "burner phone"]})
+	var don_less := _state({"endless": true, "items_player": ["magnifying glass", "magnifying glass"]})
+	_check("planner: DoN pool without magnifier/phone draws better", planner.expected_draw_value(don) > planner.expected_draw_value(don_less),
+		"%.2f vs %.2f" % [planner.expected_draw_value(don), planner.expected_draw_value(don_less)])
+	_check("planner: normal game, 4 magnifiers do not change the pool",
+		absf(planner.expected_draw_value(_state({"items_player": ["magnifying glass", "magnifying glass", "magnifying glass", "magnifying glass"]}))
+			- planner.expected_draw_value(_state({}))) < 1.0)
+
 	# Worst case speed: 8 shells, 8 items on each side.
 	var big := _state({
 		"shells": ["live", "blank", "live", "blank", "live", "live", "blank", "blank"],

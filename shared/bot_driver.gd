@@ -17,10 +17,16 @@ extends Node
 ## `-- --autoplay-start` and the bot presses Start in the menu once.
 ## Do not launch res://scenes/main.tscn directly: only the menu sets the game
 ## language, otherwise formatted texts break (Notion page 11).
+## Speed: launch with `-- --autoplay-speed=3` (1 to 8) or press F10 to toggle
+## between normal speed and the chosen speed (3 if none was given). Sets
+## Engine.time_scale every frame and stops the game's TimeScaleManager from
+## pulling it back to 1 (Notion page 8); kill-shot slow motion is skipped then.
 ## F9 pauses / resumes. Actions go to modloader.log and to
 ## user://autoplay/<log_prefix>_<date>T<time>.jsonl (one file per launch).
 
 const AUTO_START_ARG := "--autoplay-start"
+const SPEED_ARG := "--autoplay-speed="
+const DEFAULT_FAST_SPEED := 3.0
 const MENU_SETTLE_MS := 1500          # wait in the menu before pressing Start
 const POLL_INTERVAL_MS := 100
 const SETTLE_MS := 400                # wait after a phase starts before acting
@@ -48,6 +54,10 @@ var _scene_since_ms := 0
 var _auto_start := false
 var _menu_start_done := false
 var _pending_steal := ""
+var _speed := DEFAULT_FAST_SPEED
+var _speed_on := false
+var _speed_applied := false
+var _timescale_manager: Node
 var _log_file: FileAccess
 var _log_path := ""
 
@@ -74,9 +84,13 @@ func _ready() -> void:
 	_log_path = "user://autoplay/%s_%s.jsonl" % [log_prefix, Time.get_datetime_string_from_system().replace(":", "-")]
 	_log_file = FileAccess.open(_log_path, FileAccess.WRITE)
 	_auto_start = AUTO_START_ARG in OS.get_cmdline_user_args()
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with(SPEED_ARG):
+			_speed = clampf(float(arg.substr(SPEED_ARG.length())), 1.0, 8.0)
+			_speed_on = _speed > 1.0
 	ModLoaderLog.info("Ready. Actions go to %s%s" % [
 		ProjectSettings.globalize_path(_log_path),
-		" | auto start from menu: on" if _auto_start else "",
+		(" | auto start from menu: on" if _auto_start else "") + (" | speed x%.1f (F10)" % _speed if _speed_on else ""),
 	], log_name)
 
 
@@ -85,9 +99,13 @@ func _input(event: InputEvent) -> void:
 		_active = not _active
 		_acted_in_phase = false
 		_log_action("toggle", "active" if _active else "paused", "F9")
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F10:
+		_speed_on = not _speed_on
+		_log_action("speed", "x%.1f" % (_speed if _speed_on else 1.0), "F10")
 
 
 func _process(_delta: float) -> void:
+	_apply_speed()
 	var now := Time.get_ticks_msec()
 	if now < _next_poll_ms:
 		return
@@ -101,6 +119,7 @@ func _process(_delta: float) -> void:
 		_phase = ""
 		_pending_steal = ""
 		_scene_since_ms = now
+		_timescale_manager = scene.get_node_or_null("standalone managers/timescale manager") if scene != null else null
 		if _scene_name == "main":
 			_reader.bind(scene)
 		_log_action("scene", _scene_name, "")
@@ -130,6 +149,20 @@ func _process(_delta: float) -> void:
 	if _act(phase):
 		_acted_in_phase = true
 		_last_action_ms = now
+
+
+## Every frame: keep Engine.time_scale at the chosen speed. RoundManager._ready
+## resets it to 1 on every main.tscn load and TimeScaleManager writes it while
+## its lerp runs (and never stops), so both are overridden here.
+func _apply_speed() -> void:
+	if _speed_on:
+		if is_instance_valid(_timescale_manager):
+			_timescale_manager.moving = false
+		Engine.time_scale = _speed
+		_speed_applied = true
+	elif _speed_applied:
+		Engine.time_scale = 1.0
+		_speed_applied = false
 
 
 ## Opt-in (launch argument): press Start in the menu once per game launch,
