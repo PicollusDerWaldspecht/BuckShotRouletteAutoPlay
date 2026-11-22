@@ -45,11 +45,16 @@ extends SceneTree
 ##                                    ends that decisions compare, rare in play); at
 ##                                    the end the logistic fit of P(batch won),
 ##                                    logit = a + b * item score + c * player HP
-##                                    + d * dealer HP (planner.batch_win_chance),
-##                                    and its calibration by item score and by HP
-##   calibfit <dir>                   the same fit per mode over the CALIB lines of
+##                                    + d * dealer HP + e * player beers
+##                                    (planner.batch_win_chance), and its
+##                                    calibration by item score, HP and beers
+##   calibfit <dir> [<dir2>]          the same fit per mode over the CALIB lines of
 ##                                    all *.txt files in <dir> (pooled runs; the
-##                                    planner's ROUND_END_FIT comes from this)
+##                                    planner's ROUND_END_FIT comes from this); with
+##                                    <dir2> (games of the current version) its rows
+##                                    get an intercept of their own, and the fit is
+##                                    printed on their level, with its calibration
+##                                    over their rows
 ##   check <attempts> <seed> <json>   planner defaults vs the given overrides
 ##                                    (e.g. {"weights.next_handout":1.0}) on batches 2+3
 ##
@@ -74,6 +79,7 @@ var _calib_lower := false
 var _calib_depth := 0
 var _calib_tag: Array = []
 var _calib_rows: Array = []
+var _calib_level := false   # calibfit with a second dir: level term for its rows
 
 # Normal game rounds per batch (Notion page 1): [live, blank, items].
 const BATCHES := [
@@ -104,7 +110,7 @@ func _init() -> void:
 	var args := OS.get_cmdline_user_args()
 	var mode: String = args[0] if args.size() > 0 else "compare"
 	var attempts := int(args[1]) if args.size() > 1 and args[1].is_valid_int() else 200
-	var seed := int(args[2]) if args.size() > 2 else 1
+	var seed := int(args[2]) if args.size() > 2 and args[2].is_valid_int() else 1
 	if mode == "tune":
 		_tune(attempts, seed, int(args[3]) if args.size() > 3 else 1)
 	elif mode == "don":
@@ -123,7 +129,7 @@ func _init() -> void:
 		_calib_lower = args.size() > 5 and args[5] == "1"
 		_calib_run(attempts, seed, JSON.parse_string(args[6]) if args.size() > 6 else {})
 	elif mode == "calibfit":
-		_calib_fit_dir(args[1])
+		_calib_fit_dir(args[1], args[2] if args.size() > 2 else "")
 	elif mode == "check":
 		_check_overrides(attempts, seed, JSON.parse_string(args[3]) if args.size() > 3 else {})
 	else:
@@ -515,24 +521,30 @@ func _calib_one(b: int, policy: String, overrides: Dictionary, batch: Dictionary
 	_calib_depth -= 1
 	rng.state = saved
 	var row := {"m": "don" if _don else "normal", "v": variant, "b": b, "r": round_i, "mx": batch["hp"], "hp": s["hp_player"], "hd": s["hp_dealer"],
-		"is": item_s, "ip": s["items_player"], "id": s["items_dealer"], "wp": s["wire_player"], "wd": s["wire_dealer"],
+		"is": item_s, "ip": s["items_player"].duplicate(), "id": s["items_dealer"].duplicate(), "wp": s["wire_player"], "wd": s["wire_dealer"],
 		"nx": batch["rounds"][mini(round_i + 1, 4)], "w": wins, "k": _calib_k}
 	_calib_rows.append(row)
 	print("CALIB " + JSON.stringify(row))
 
 
-## Reads the CALIB lines of every *.txt in dir and prints the fit per mode.
-func _calib_fit_dir(dir: String) -> void:
-	print("== calibfit: %s" % dir)
-	for f in DirAccess.get_files_at(dir):
-		if not f.ends_with(".txt"):
+## Reads the CALIB lines of every *.txt in dir and prints the fit per mode. The
+## rows of level_dir (the games of the current version) get an intercept of
+## their own: the other rows help with the slopes, the level is the current one.
+func _calib_fit_dir(dir: String, level_dir := "") -> void:
+	print("== calibfit: %s%s" % [dir, (", level of " + level_dir) if level_dir != "" else ""])
+	for d in [dir, level_dir]:
+		if d == "":
 			continue
-		var text := FileAccess.get_file_as_string(dir.path_join(f))
-		for line in text.split("\n"):
-			if line.begins_with("CALIB "):
-				var row = JSON.parse_string(line.substr(6))
-				if row is Dictionary:
-					_calib_rows.append(row)
+		for f in DirAccess.get_files_at(d):
+			if not f.ends_with(".txt"):
+				continue
+			var text := FileAccess.get_file_as_string(d.path_join(f))
+			for line in text.split("\n"):
+				if line.begins_with("CALIB "):
+					var row = JSON.parse_string(line.substr(6))
+					if row is Dictionary:
+						row["lv"] = 1.0 if d == level_dir else 0.0
+						_calib_rows.append(row)
 	_calib_summary()
 
 
@@ -542,6 +554,8 @@ func _calib_summary() -> void:
 		var rows: Array = pool.filter(func(row): return row["m"] == mode)
 		if rows.is_empty():
 			continue
+		# a level term only if the mode has rows from both dirs
+		_calib_level = rows.any(func(row): return row.get("lv", 0.0) > 0.0) and rows.any(func(row): return row.get("lv", 0.0) == 0.0)
 		var xs: Array = []
 		var ws: Array = []
 		var ns: Array = []
@@ -555,15 +569,25 @@ func _calib_summary() -> void:
 		if fit.is_empty():
 			print("  %s: %d round ends, %d batches lost: no fit (too few losses)" % [mode, xs.size(), lost])
 			continue
-		print("  %s: %d round ends, %d batches lost of %d, fit [a, b, c, d] = [%.4f, %.5f, %.4f, %.4f]" % [
-			mode, xs.size(), lost, ns.reduce(func(acc, n): return acc + n, 0.0), fit[0], fit[1], fit[2], fit[3]])
+		var a: float = fit[0] + (fit[5] if _calib_level else 0.0)
+		print("  %s: %d round ends, %d batches lost of %d, fit [a, b, c, d, e] = [%.4f, %.5f, %.4f, %.4f, %.4f]%s" % [
+			mode, xs.size(), lost, ns.reduce(func(acc, n): return acc + n, 0.0), a, fit[1], fit[2], fit[3], fit[4],
+			(" (level of the second dir, %+.4f over the first)" % fit[5]) if _calib_level else ""])
+		# With a level term the table checks the printed curve: the rows of the
+		# second dir only (the first dir's rows sit on their own level).
+		var table: Array = rows.filter(func(row): return row.get("lv", 0.0) > 0.0) if _calib_level else rows
+		if _calib_level:
+			print("    calibration over the %d round ends of the second dir:" % table.size())
 		var bins := [-1e9, 0.0, 20.0, 40.0, 60.0, 1e9]
 		for j in range(bins.size() - 1):
-			_calib_line(rows, "items %4.0f..%-4.0f  " % [maxf(bins[j], -99.0), minf(bins[j + 1], 999.0)], fit, func(row): return row["is"] >= bins[j] and row["is"] < bins[j + 1])
+			_calib_line(table, "items %4.0f..%-4.0f  " % [maxf(bins[j], -99.0), minf(bins[j + 1], 999.0)], fit, func(row): return row["is"] >= bins[j] and row["is"] < bins[j + 1])
 		for hp in range(1, 7):
-			_calib_line(rows, "player HP %d       " % hp, fit, func(row): return row["hp"] == hp)
+			_calib_line(table, "player HP %d       " % hp, fit, func(row): return row["hp"] == hp)
 		for hd in range(2, 7):
-			_calib_line(rows, "player 1 HP v %d   " % hd, fit, func(row): return row["hp"] == 1 and row["hd"] == hd)
+			_calib_line(table, "player 1 HP v %d   " % hd, fit, func(row): return row["hp"] == 1 and row["hd"] == hd)
+		for nb in range(3):
+			_calib_line(table, "%-18s" % ("1 HP, " + ["0 beers", "1 beer", "2+ beers"][nb]), fit,
+				func(row): return row["hp"] == 1 and mini(row["ip"].count(GM.ITEM_BEER), 2) == nb)
 
 
 func _calib_line(rows: Array, label: String, fit: Array, pick: Callable) -> void:
@@ -580,12 +604,16 @@ func _calib_line(rows: Array, label: String, fit: Array, pick: Callable) -> void
 
 
 ## Features of a round end for the batch win curve (planner.batch_win_chance):
-## [1, item score, player HP, dealer HP].
-static func _calib_x(row: Dictionary) -> Array:
-	return [1.0, float(row["is"]), float(row["hp"]), float(row["hd"])]
+## [1, item score, player HP, dealer HP, player beers] (calibfit with a second
+## dir: and 1 for its rows, the level term).
+func _calib_x(row: Dictionary) -> Array:
+	var x := [1.0, float(row["is"]), float(row["hp"]), float(row["hd"]), float(row["ip"].count(GM.ITEM_BEER))]
+	if _calib_level:
+		x.append(float(row.get("lv", 0.0)))
+	return x
 
 
-static func _calib_p(fit: Array, row: Dictionary) -> float:
+func _calib_p(fit: Array, row: Dictionary) -> float:
 	var x := _calib_x(row)
 	var z := 0.0
 	for i in range(x.size()):

@@ -50,10 +50,10 @@ extends RefCounted
 ##   the dealer on 1 HP (2 HP if the player holds a saw) is a won batch: blanks
 ##   at himself, the first live at the dealer, before the dealer ever acts.
 ##   P = 1, minus the time of the next round's opening.
-## - any other round end: a logistic curve over the player's HP, the dealer's HP
-##   and item_score() (items on both sides, next handout), fitted per mode with
-##   tests/simulate.gd calib (the rest of the batch played from many round ends,
-##   see ROUND_END_FIT).
+## - any other round end: a logistic curve over the player's HP, the dealer's HP,
+##   item_score() (items on both sides, next handout) and the player's beers,
+##   fitted per mode with tests/simulate.gd calib (the rest of the batch played
+##   from many round ends, see ROUND_END_FIT).
 ##
 ## Dominated move: expired medicine on the last shell, own or stolen with
 ## adrenaline (if the slots are not short). Its effect only reaches the next
@@ -69,8 +69,10 @@ extends RefCounted
 ## (item_decay). The next handout is part of the score: every item that will
 ## fit is worth what an average draw from the current pool is worth (uniform
 ## over item types below their maximum, ItemManager.GrabItem). So free slots
-## have value, a surplus beer may be used up to make room, and in Double or
-## Nothing holding a type at its maximum (taking it out of the pool) is rewarded.
+## have value: to make room the search may use up its least valuable item (in
+## the normal game rarely a beer, which counts for about an HP there, see
+## ROUND_END_FIT), and in Double or Nothing holding a type at its maximum
+## (taking it out of the pool) is rewarded.
 
 const GM = preload("game_model.gd")
 const DM = preload("dealer_model.gd")
@@ -128,20 +130,46 @@ const NEXT_ROUND_WIN_SECONDS := 50.0
 ## is almost one.
 const REST_SECONDS := 90.0
 ## P(batch won) at a round end that is not a certain win, a logistic curve:
-## logit = a + b * item_score() + c * player HP + d * dealer HP, [a, b, c, d] per
-## mode. Fitted with tests/simulate.gd calib / calibfit: logistic regression
-## over the outcomes of the rest of the batch, played 8 times from every round
-## end of the planner's games and from the same ends with less player HP (the
+## logit = a + b * item_score() + c * player HP + d * dealer HP + e * beers in
+## the player's items, [a, b, c, d, e] per mode. Fitted with tests/simulate.gd
+## calib / calibfit: logistic regression over the outcomes of the rest of the
+## batch, played 8 times from every round end of the planner's games and (all
+## seeds but 1001-1016 / 2001-2016) from the same ends with less player HP (the
 ## low HP ends that risky decisions compare are rare in play).
-## Data (22.11.2026): 1843 DoN / 6685 normal round ends, 144 / 1238 batches
-## lost; seeds 1001-1016, 1101-1115, 1201-1208 / 2001-2016, 2101-2116.
-## The dealer's HP counts almost as much as the player's own (normal game,
-## player on 1 HP: 97 % of the batches won against a dealer on 2 HP, 70 %
-## against 6), items about 0.3 HP per 10 points in the normal game and 0.6 HP
-## in Double or Nothing (stronger items, kept for the whole batch).
+## Data (22.11.2026, v0.6.5): 3902 DoN / 10784 normal round ends, 261 / 2545
+## batches lost; seeds 1001-1016, 1101-1115, 1201-1208, 3201-3220 / 2001-2016,
+## 2101-2116, 4101-4112 (3201-3220 / 4101-4112 played by v0.6.4, the others by
+## its development version, round ends still on the old heuristic).
+## The beer term keeps the curve right when the play changes how many beers it
+## keeps: v0.6.4 kept fewer beers than its development version (normal game:
+## 0.3 vs 0.8 per final showdown round end) and lost the final showdown at 1 HP
+## 1.4x as often as its curve without beers (fitted on the older games) said.
+## In the normal game both data sets fit one curve with the beer term, and so do
+## the games of v0.6.5 itself (0.9 beers per final showdown round end; at its
+## round ends that do not occur in the v0.6.4 games of the same seeds, 238
+## batches lost where the curve expects 248). The beer term is worth about
+## 0.9 HP in the normal game and 0.5 HP in Double or Nothing (a first beer with
+## its item value: 1.1 / 0.75 HP; fitted on round ends with up to 3 beers and on
+## the losses at 1-4 HP, above that an extrapolation). Taking one beer away at
+## 1-2 HP in Double or Nothing costs 1.1 % of the batches, as the curve says
+## (0.5 % without the beer term).
+## Double or Nothing: b, c, d, e from both data sets, a on the level of the
+## v0.6.4 games (a joint fit with an extra intercept for them: +0.49); the games
+## of v0.6.5 lie on the same level (same seeds, paired difference +0.00, 95 %
+## interval -0.15 to +0.16).
+## Player on 1 HP, 30 item points, no beer: normal game 98 % of the batches won
+## against a dealer on 2 HP, 44 % against 6 (with a beer 99 % / 69 %); Double
+## or Nothing (dealer on 2-4 HP) 99.1 % against 2 HP, 92.7 % against 4 (with a
+## beer 99.6 % / 96.5 %). 10 item points are worth about 0.5 HP in the normal
+## game and 0.6 HP in Double or Nothing.
+## Known misfit (in all three data sets): in the final showdown at 1 HP a dealer
+## on 6 HP is beaten about as often as one on 5 (0.69-0.75 vs 0.64-0.79 of the
+## batches; the curve says 0.61-0.66 vs 0.69-0.81). The curve overvalues
+## bringing him below 6 HP there, and in rare positions (1-HP copies of real
+## decisions) the bot risks the round for that.
 const ROUND_END_FIT := {
-	"don": [2.1761, 0.08666, 1.3608, -0.9097],
-	"normal": [3.3046, 0.04050, 1.2850, -0.8524],
+	"don": [2.7779, 0.08713, 1.4953, -1.0852, 0.7749],
+	"normal": [3.4242, 0.05730, 1.1884, -1.0929, 1.0457],
 }
 const DEALER_ITEM_SECONDS := 6.0    # one dealer item
 const ITEM_SECONDS := {
@@ -439,10 +467,12 @@ func round_end_value(s: Dictionary) -> float:
 	return d + (WIN - d) * batch_win_chance(s) - weights["time"] * REST_SECONDS
 
 
-## Estimated chance to win the batch from a round end that is not a certain win.
+## Estimated chance to win the batch from a round end that is not a certain win
+## (ROUND_END_FIT).
 func batch_win_chance(s: Dictionary) -> float:
 	var f: Array = ROUND_END_FIT["don" if s["endless"] else "normal"]
 	var z: float = f[0] + f[1] * item_score(s) + f[2] * s["hp_player"] + f[3] * s["hp_dealer"]
+	z += f[4] * s["items_player"].count(GM.ITEM_BEER)
 	return 1.0 / (1.0 + exp(-z))
 
 

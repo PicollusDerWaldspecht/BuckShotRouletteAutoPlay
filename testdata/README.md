@@ -13,6 +13,10 @@ Recorded game states for checking the dealer model and the AutoPlay logic agains
 
 ## Recordings
 
+### `2026-11-22_autoplay-v0.6.5_don-target60000_x4_actions.jsonl` / `_states.jsonl`
+
+AutoPlay v0.6.5 (beers in the round end curve) at 4x with `--autoplay-don-target=60000`, Steam closed: cycle 1 won at 41779 (double), cycle 2 won at 83558 (money taken), ending, menu, 4.4 minutes. 34 planner decisions, median 8 ms, slowest 0.74 s; one decision hit a root move's share of the node budget (adrenaline on both sides, 7 / 6 items, 5 shells; the chosen shot won the batch, value 999.8). 15 item uses, no magnifier / phone. All 33 replayable decisions replay against the model.
+
 ### `2026-11-22_autoplay-v0.6.4_don-target60000_x4_actions.jsonl` / `_states.jsonl`
 
 AutoPlay v0.6.4 (round ends on the batch scale) at 4x with `--autoplay-don-target=60000`, Steam closed: cycle 1 won at 44367 (double), cycle 2 won at 88734 (money taken), ending, menu, 4.2 minutes. 31 planner decisions, median 15 ms, slowest 4.2 s; 4 decisions hit the node budget (adrenaline on both sides, 7-8 items per side, 6-8 shells), no fallback search needed. 12 item uses, no magnifier / phone. All 30 replayable decisions replay against the model.

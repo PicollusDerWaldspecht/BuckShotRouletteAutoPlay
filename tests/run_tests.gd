@@ -353,10 +353,12 @@ func _planner_tests() -> void:
 
 	# No-effect items (magnifier / phone) are searched only when the next
 	# handout will not fit (or the dealer can steal). The search weighs the
-	# freed slot against the time a discard costs.
+	# freed slot against the time a discard costs. (On 2 HP, where the slot
+	# counts: on full HP these three beers make the batch a 99.99 % win, and
+	# discarding or not is a tie within 0.1 points.)
 	var planner = Planner.new()
 	planner.next_round_items = 4
-	var s := _state({"shells": ["blank"], "items_player": ["magnifying glass", "beer", "beer", "beer", "handcuffs", "handcuffs", "handsaw"]})
+	var s := _state({"shells": ["blank"], "hp_player": 2, "items_player": ["magnifying glass", "beer", "beer", "beer", "handcuffs", "handcuffs", "handsaw"]})
 	_check("planner: discard magnifier for slots", "item magnifying glass" in _own_turns(planner, s), str(_own_turns(planner, s)))
 	planner.next_round_items = 1
 	_check("planner: no discard when slots suffice", not "item magnifying glass" in _own_turns(planner, s), str(_own_turns(planner, s)))
@@ -539,11 +541,30 @@ func _planner_tests() -> void:
 		v3 > Planner.LOSS and v3 < Planner.new().terminal(t2) and e_hp[0] < e_hp[1] and e_hp[1] < e_hp[2] and e_hp[2] < e_hp[3] and e_hp[3] < 1.0, str(e_hp))
 	_check("planner: batch scale - a 50/50 gamble 2 HP -> 4 or 1 HP loses win chance", 0.5 * e_hp[3] + 0.5 * e_hp[0] < e_hp[1], str(e_hp))
 	# The dealer's HP counts for the batch almost as much as the player's own
-	# (calib: normal game, player on 1 HP, 97 % of the batches won against a
-	# dealer on 2 HP, 70 % against 6).
+	# (calib v0.6.5: normal game, player on 1 HP and 30 item points, 98 % of the
+	# batches won against a dealer on 2 HP, 44 % against 6).
 	var p_d2: float = pl_b.batch_win_chance(_state({"shells": [], "hp_player": 1, "hp_dealer": 2, "max_hp": 6, "result": "round_over"}))
 	var p_d6: float = pl_b.batch_win_chance(_state({"shells": [], "hp_player": 1, "hp_dealer": 6, "max_hp": 6, "result": "round_over"}))
 	_check("planner: batch scale - at 1 HP the dealer's HP matters (2 vs 6 HP)", p_d2 - p_d6 > 0.15, "%.3f vs %.3f" % [p_d2, p_d6])
+	# A beer in the player's items is a term of its own in the curve, on top of
+	# its item value (calib v0.6.5: about 0.9 HP in the normal game, 0.5 HP in
+	# Double or Nothing; without it the curve moved whenever the play changed how
+	# many beers it kept). The dealer's beers are not ours: they only count
+	# against us through his item value.
+	var logit := func(p: float) -> float: return log(p / (1.0 - p))
+	var beer_gain := {}
+	var dealer_beer_gain := {}
+	for endless in [false, true]:
+		var no_beer: float = pl_b.batch_win_chance(_state({"shells": [], "hp_player": 1, "hp_dealer": 4, "max_hp": 6, "endless": endless, "result": "round_over"}))
+		var one_beer: float = pl_b.batch_win_chance(_state({"shells": [], "hp_player": 1, "hp_dealer": 4, "max_hp": 6, "endless": endless, "result": "round_over",
+			"items_player": ["beer"]}))
+		var dealer_beer: float = pl_b.batch_win_chance(_state({"shells": [], "hp_player": 1, "hp_dealer": 4, "max_hp": 6, "endless": endless, "result": "round_over",
+			"items_dealer": ["beer"]}))
+		beer_gain[endless] = logit.call(one_beer) - logit.call(no_beer)
+		dealer_beer_gain[endless] = logit.call(dealer_beer) - logit.call(no_beer)
+	_check("planner: batch scale - a beer counts for itself (normal game about an HP, DoN about half)",
+		beer_gain[false] > 0.9 and beer_gain[false] < 1.6 and beer_gain[true] > 0.6 and beer_gain[true] < 1.4, str(beer_gain))
+	_check("planner: batch scale - the dealer's beers do not count as ours", dealer_beer_gain[false] < 0.0 and dealer_beer_gain[true] < 0.0, str(dealer_beer_gain))
 	# A round end that is almost a certain win still scores below a certain win:
 	# it needs the round change and at least one more round (REST_SECONDS).
 	var t_hi := _state({"shells": [], "hp_player": 4, "hp_dealer": 2, "endless": true, "result": "round_over",
@@ -729,12 +750,22 @@ func _planner_tests() -> void:
 	_check("planner: DoN prefers the safe round over a risky win", s363_val > 0.99, "%s: survival %.3f | %s" % [_act_text(r363["action"]), s363_val, _alts(r363)])
 	_check("planner: chosen action keeps the survival chance", s_after > keep - 0.01, "%s: %.3f vs %.3f" % [_act_text(r["action"]), s_after, keep])
 
-	# A surplus beer is worth less than the slot it frees: on the last (blank)
-	# shell with 8 items, beer ends the round just like the shot but makes room.
-	s = _state({"shells": ["blank"], "items_player": ["beer", "beer", "beer", "beer", "beer", "handcuffs", "handsaw", "handcuffs"]})
+	# Free slots have value: on the last (blank) shell with 8 items and a handout
+	# of 4, the search makes room with its least valuable items (the third
+	# handcuffs and the third saw) and then ends the round with a shot, keeping
+	# both beers: in the normal game a held beer counts for about an HP (beer
+	# term in ROUND_END_FIT), more than a free slot (v0.6.4 drank one as the third
+	# item; a beer on the last shell ends the round, so only the whole line shows
+	# it). Without a handout nothing is used up.
+	s = _state({"shells": ["blank"], "hp_player": 1, "items_player": ["beer", "beer", "handcuffs", "handsaw", "handcuffs", "handsaw", "handcuffs", "handsaw"]})
 	planner.next_round_items = 4
+	var room := _own_turns(planner, s)
+	_check("planner: room for the handout from the least valuable items, not a beer",
+		room.size() >= 2 and room[0] in ["item handsaw", "item handcuffs"] and not "item beer" in room, str(room))
+	planner.next_round_items = 0
 	r = planner.best_action(s)
-	_check("planner: surplus beer makes room for the handout", _act_text(r["action"]) == "item beer", _alts(r))
+	_check("planner: no handout, nothing used up for room", r["action"]["type"] == "shoot", _alts(r))
+	planner.next_round_items = 4
 
 	# Diminishing returns: the 5th beer is worth much less than the 1st.
 	var one: float = planner.inventory_value(_state({"items_player": ["beer"]}), "player")
