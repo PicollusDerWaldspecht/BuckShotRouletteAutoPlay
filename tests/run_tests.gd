@@ -362,8 +362,10 @@ func _planner_tests() -> void:
 	_check("planner: no discard when slots suffice", not "item magnifying glass" in _own_turns(planner, s), str(_own_turns(planner, s)))
 
 	# AutoPlay run, batch 3 round 2: 6 items (4 beer, 2 magnifier), 4 coming,
-	# three blanks left: two slots are freed before the round ends (the search
-	# may end the round with a surplus beer instead of the second magnifier).
+	# three blanks left: at least two slots are freed before the round ends, so
+	# the whole handout fits. (On the batch scale the beers are the way: each
+	# one ejects a blank in 7.5 s instead of a 10.5 s shot and frees its slot;
+	# at this batch win chance the beers kept would be worth less than the time.)
 	planner = Planner.new()
 	planner.next_round_items = 4
 	s = _state({"shells": ["blank", "blank", "blank"], "max_hp": 6, "hp_player": 5,
@@ -373,7 +375,7 @@ func _planner_tests() -> void:
 	for t in turns:
 		if t.begins_with("item "):
 			used += 1
-	_check("planner: two slots freed within the round", used >= 2 and turns.has("item magnifying glass"), str(turns))
+	_check("planner: two slots freed within the round", used >= 2, str(turns))
 
 	# AutoPlay v0.6.2 DoN run, cycle 1 batch 3: slots short, but the live
 	# kills the dealer and wins the batch - the items are gone afterwards, so a
@@ -392,27 +394,18 @@ func _planner_tests() -> void:
 	_check("planner: magnifier not searched without slot need or steal", not "item magnifying glass" in acts, str(acts))
 
 	# Turn-start rule (review): magnifier / phone are offered only at the start
-	# of an own turn. Here the live leaves the dealer on 1 HP and his coin flip
-	# kills him half the time, so the discard waits until after his turn.
+	# of an own turn. Here the live leaves the dealer on 2 HP and his coin flip
+	# decides whether the round ends with him on 1 HP (a won batch, the slots do
+	# not matter), so the two discards wait until after his turn - which needs
+	# the turn-start flag to stay on after the first magnifier.
 	# Guards the flag after a no-effect use (the flags after a dealer turn and
 	# after medicine below the root are guarded by the property test below).
 	planner = Planner.new()
 	planner.next_round_items = 4
-	s = _state({"shells": ["live", "live", "blank"], "hp_dealer": 2,
-		"items_player": ["magnifying glass", "magnifying glass", "magnifying glass", "magnifying glass", "magnifying glass", "cigarettes", "cigarettes"]})
+	s = _state({"shells": ["live", "live", "blank"], "hp_dealer": 3,
+		"items_player": ["magnifying glass", "magnifying glass", "magnifying glass", "magnifying glass", "magnifying glass", "magnifying glass"]})
 	r = planner.best_action(s)
 	_check("planner: turn start - shoot first, discard after the dealer's turn", _act_text(r["action"]) == "shoot dealer", _alts(r))
-
-	# Medicine at the root (review, reachable DoN case): whether the phone is
-	# worth discarding depends on the medicine outcome (+2: phone, -1:
-	# handcuffs), so the medicine comes first and the discard after it.
-	planner = Planner.new()
-	planner.next_round_items = 4
-	s = _state({"shells": ["live", "blank", "live", "live"], "hp_player": 2, "hp_dealer": 3, "max_hp": 3, "endless": true,
-		"items_player": ["burner phone", "handcuffs", "cigarettes", "expired medicine", "adrenaline"],
-		"items_dealer": ["cigarettes", "magnifying glass", "handcuffs", "adrenaline", "burner phone"]})
-	r = planner.best_action(s)
-	_check("planner: medicine first, discard depends on its outcome", _act_text(r["action"]) == "item expired medicine" and absf(r["value"] - 154.74) < 0.05, _alts(r))
 
 	# Root alternatives are exact (review): an action that keeps the turn is
 	# valued as if the bot decides again afterwards (discards allowed then).
@@ -439,15 +432,17 @@ func _planner_tests() -> void:
 	# medicine outcome, after the root move). A reference that offers them at
 	# every node where they can matter must give the same value for every root
 	# move. Fixed states first (each one exposes a broken flag: after a dealer
-	# turn / after medicine, found by mutation), then random reachable states
-	# (item maxima respected, DoN HP 2-4, next handout 2-5).
-	var ref_src := 'extends "%s"\n\nvar extra_offers := 0\n\nfunc search_actions(state: Dictionary) -> Array:\n\tvar actions: Array = []\n\tvar ok: bool = no_effect_relevant(state)\n\tif ok and not state.get("seq_start", true):\n\t\textra_offers += 1\n\tfor a in GM.player_actions(state):\n\t\tif a["type"] == "item" and a["name"] in NO_EFFECT_ITEMS and not ok:\n\t\t\tcontinue\n\t\tactions.append(a)\n\treturn actions\n' % _root.path_join("shared/planner.gd")
+	# turn / after medicine, found by mutation; HP set so that they still do with
+	# round ends on the batch scale), then random reachable states (item maxima
+	# respected, DoN HP 2-4, next handout 2-5). The reference leaves out the
+	# dominated moves too.
+	var ref_src := 'extends "%s"\n\nvar extra_offers := 0\n\nfunc search_actions(state: Dictionary) -> Array:\n\tvar actions: Array = []\n\tvar ok: bool = no_effect_relevant(state)\n\tif ok and not state.get("seq_start", true):\n\t\textra_offers += 1\n\tfor a in GM.player_actions(state):\n\t\tif a["type"] == "item" and a["name"] in NO_EFFECT_ITEMS and not ok:\n\t\t\tcontinue\n\t\tif dominated(state, a):\n\t\t\tcontinue\n\t\tactions.append(a)\n\treturn actions\n' % _root.path_join("shared/planner.gd")
 	var RefPlanner := GDScript.new()
 	RefPlanner.source_code = ref_src
 	_check("planner: reference planner compiles", RefPlanner.reload() == OK)
 	var cases: Array = [
 		# after a dealer turn (normal game)
-		[{"shells": ["live", "blank", "live", "live"], "hp_player": 2, "hp_dealer": 3, "max_hp": 3,
+		[{"shells": ["live", "blank", "live", "live"], "hp_player": 2, "hp_dealer": 4, "max_hp": 4,
 			"items_player": ["magnifying glass", "handcuffs", "cigarettes", "magnifying glass", "magnifying glass", "beer"], "items_dealer": []}, 4],
 		# after a dealer turn (DoN)
 		[{"shells": ["live", "live", "blank", "live", "blank", "live"], "hp_player": 2, "hp_dealer": 3, "max_hp": 3, "endless": true,
@@ -457,11 +452,11 @@ func _planner_tests() -> void:
 		[{"shells": ["blank", "blank", "blank", "blank", "live"], "hp_player": 3, "hp_dealer": 3, "max_hp": 3, "endless": true,
 			"items_player": ["burner phone", "expired medicine", "cigarettes", "beer", "adrenaline", "magnifying glass", "adrenaline"],
 			"items_dealer": ["inverter", "expired medicine", "beer"]}, 4],
-		[{"shells": ["blank", "live", "blank"], "hp_player": 1, "hp_dealer": 2, "max_hp": 3, "endless": true,
+		[{"shells": ["blank", "live", "blank"], "hp_player": 1, "hp_dealer": 3, "max_hp": 3, "endless": true,
 			"items_player": ["magnifying glass", "expired medicine", "cigarettes", "inverter", "magnifying glass", "beer", "inverter", "beer"],
 			"items_dealer": ["handcuffs", "inverter"]}, 5],
 		# medicine at the root (review case)
-		[{"shells": ["live", "blank", "live", "live"], "hp_player": 2, "hp_dealer": 3, "max_hp": 3, "endless": true,
+		[{"shells": ["live", "blank", "live", "live"], "hp_player": 2, "hp_dealer": 4, "max_hp": 4, "endless": true,
 			"items_player": ["burner phone", "handcuffs", "cigarettes", "expired medicine", "adrenaline"],
 			"items_dealer": ["cigarettes", "magnifying glass", "handcuffs", "adrenaline", "burner phone"]}, 4],
 	]
@@ -521,6 +516,143 @@ func _planner_tests() -> void:
 				mismatch = "%s P:%s D:%s next %d: %s rule %.3f vs unrestricted %.3f" % [str(st["shells"]), str(st["items_player"]), str(st["items_dealer"]), c[1], t, alt["value"], float(ref_values.get(t, INF))]
 	_check("planner: turn-start rule loses nothing (%d states, all moves)" % tried, mismatch == "" and tried > 200, mismatch)
 	_check("planner: property test is exact and the reference really offers more (%d extra offers)" % extra, cut == 0 and extra > 0, "cuts %d" % cut)
+
+	# Certain win at a round end (death analysis v0.6.3): the player opens the
+	# next round and knows the shells, so a round end with the dealer on 1 HP
+	# (2 HP with a saw in hand) is a won batch.
+	var t1 := _state({"shells": [], "hp_player": 1, "hp_dealer": 1, "result": "round_over"})
+	_check("planner: round end with the dealer on 1 HP counts as a win", absf(Planner.new().terminal(t1) - (Planner.WIN - 0.02 * Planner.NEXT_ROUND_WIN_SECONDS)) < 0.001, str(Planner.new().terminal(t1)))
+	var t2 := _state({"shells": [], "hp_player": 2, "hp_dealer": 2, "items_player": ["handsaw"], "result": "round_over"})
+	var t3 := _state({"shells": [], "hp_player": 2, "hp_dealer": 2, "items_player": ["handcuffs"], "result": "round_over"})
+	_check("planner: dealer on 2 HP and a saw in hand counts as a win, without saw not",
+		Planner.certain_next_round_win(t2) and not Planner.certain_next_round_win(t3) and Planner.new().terminal(t2) > Planner.new().terminal(t3),
+		"%.1f / %.1f" % [Planner.new().terminal(t2), Planner.new().terminal(t3)])
+	# Any other round end is scored as its batch outcome: between death and a
+	# certain win, higher with more HP, and the curve is not flat (a 50/50 HP
+	# gamble from 2 of 4 HP to 4 or 1 HP loses batch win chance).
+	var pl_b = Planner.new()
+	var e_hp: Array = []
+	for hp in range(1, 5):
+		e_hp.append(pl_b.batch_win_chance(_state({"shells": [], "hp_player": hp, "hp_dealer": 3, "endless": true, "result": "round_over"})))
+	var v3: float = pl_b.terminal(t3)
+	_check("planner: round end value lies between death and a certain win, rises with HP",
+		v3 > Planner.LOSS and v3 < Planner.new().terminal(t2) and e_hp[0] < e_hp[1] and e_hp[1] < e_hp[2] and e_hp[2] < e_hp[3] and e_hp[3] < 1.0, str(e_hp))
+	_check("planner: batch scale - a 50/50 gamble 2 HP -> 4 or 1 HP loses win chance", 0.5 * e_hp[3] + 0.5 * e_hp[0] < e_hp[1], str(e_hp))
+	# The dealer's HP counts for the batch almost as much as the player's own
+	# (calib: normal game, player on 1 HP, 97 % of the batches won against a
+	# dealer on 2 HP, 70 % against 6).
+	var p_d2: float = pl_b.batch_win_chance(_state({"shells": [], "hp_player": 1, "hp_dealer": 2, "max_hp": 6, "result": "round_over"}))
+	var p_d6: float = pl_b.batch_win_chance(_state({"shells": [], "hp_player": 1, "hp_dealer": 6, "max_hp": 6, "result": "round_over"}))
+	_check("planner: batch scale - at 1 HP the dealer's HP matters (2 vs 6 HP)", p_d2 - p_d6 > 0.15, "%.3f vs %.3f" % [p_d2, p_d6])
+	# A round end that is almost a certain win still scores below a certain win:
+	# it needs the round change and at least one more round (REST_SECONDS).
+	var t_hi := _state({"shells": [], "hp_player": 4, "hp_dealer": 2, "endless": true, "result": "round_over",
+		"items_player": ["handcuffs", "cigarettes", "beer", "beer", "inverter", "inverter", "adrenaline", "adrenaline"]})
+	_check("planner: an almost certain round end scores below a certain win", pl_b.batch_win_chance(t_hi) > 0.999 and pl_b.terminal(t_hi) < pl_b.terminal(t1),
+		"P %.5f: %.2f vs %.2f" % [pl_b.batch_win_chance(t_hi), pl_b.terminal(t_hi), pl_b.terminal(t1)])
+
+	# The deaths it would have prevented (simulator, v0.6.3). In each case a line
+	# without any death risk ends the round with the dealer on 1 HP; the bot took
+	# a risk instead (10 %, 10 %, 50/50). Now it plays a line that survives for sure.
+	var sv = Planner.new()
+	sv.objective = "survival"
+	var death_cases: Array = [
+		["seed 173 cycle 312", {"shells": ["live", "blank", "blank", "blank", "blank", "live", "live"], "hp_player": 2, "hp_dealer": 2, "max_hp": 2, "endless": true,
+			"items_player": ["cigarettes", "beer", "inverter", "inverter", "expired medicine"],
+			"items_dealer": ["handcuffs", "magnifying glass", "burner phone", "magnifying glass", "expired medicine"]}, 2],
+		["seed 173 cycle 319", {"shells": ["blank", "blank", "live", "live", "blank", "live", "blank"], "hp_player": 2, "hp_dealer": 2, "max_hp": 2, "endless": true,
+			"items_player": ["magnifying glass", "beer", "inverter"], "items_dealer": ["handcuffs", "burner phone", "magnifying glass", "adrenaline"]}, 2],
+		["seed 71 cycle 47", {"shells": ["blank", "live", "blank"], "hp_player": 2, "hp_dealer": 2, "max_hp": 2, "endless": true,
+			"items_player": ["magnifying glass"], "items_dealer": ["inverter"]}, 4],
+	]
+	for dc in death_cases:
+		planner = Planner.new()
+		planner.next_round_items = dc[2]
+		var st := _state(dc[1])
+		var rd: Dictionary = planner.best_action(st)
+		var surv := -1.0
+		for alt in sv.best_action(st)["alternatives"]:
+			if alt["action"] == rd["action"]:
+				surv = alt["value"]
+		_check("planner: %s - no death risk when a safe line wins the batch" % dc[0], surv > 0.999 and rd["value"] > 990.0, "%s: survival %.3f, value %.2f | %s" % [_act_text(rd["action"]), surv, rd["value"], _alts(rd)])
+
+	# Expired medicine on the last shell is dominated (death analysis v0.6.3,
+	# seed 17 cycle 343, the state after the blank and the cigarettes): the next
+	# round starts with the player's turn, so the gamble can wait. (The death
+	# itself is avoided earlier, by the certain win at the round end before.)
+	planner = Planner.new()
+	planner.next_round_items = 2
+	s = _state({"shells": ["live"], "hp_player": 2, "hp_dealer": 4, "max_hp": 4, "endless": true,
+		"items_player": ["magnifying glass", "beer", "expired medicine"], "items_dealer": ["inverter"]})
+	r = planner.best_action(s)
+	_check("planner: no expired medicine on the last shell", _act_text(r["action"]) != "item expired medicine", _alts(r))
+	planner.next_round_items = 7
+	var names_m: Array = []
+	for a in planner.search_actions(s):
+		names_m.append(_act_text(a))
+	_check("planner: medicine on the last shell stays a move when it frees a needed slot", "item expired medicine" in names_m, str(names_m))
+
+	# The same gamble through adrenaline (review v0.6.4): stealing the dealer's
+	# medicine on the last shell is dominated as well.
+	planner = Planner.new()
+	planner.next_round_items = 2
+	s = _state({"shells": ["live"], "hp_player": 2, "hp_dealer": 4, "max_hp": 4, "endless": true,
+		"items_player": ["magnifying glass", "beer", "adrenaline"], "items_dealer": ["inverter", "expired medicine"]})
+	r = planner.best_action(s)
+	var names_s: Array = []
+	for a in planner.search_actions(s):
+		names_s.append(_act_text(a))
+	_check("planner: no stolen medicine on the last shell", r["action"]["type"] != "steal" and not "steal expired medicine" in names_s, "%s | %s" % [_alts(r), str(names_s)])
+
+	# Seed 17 cycle 343 at the real decision (review v0.6.4): with round ends on
+	# the heuristic scale the gamble only moved one shell earlier (cigarettes,
+	# then medicine at 2 of 4 HP with 2 shells left). On the batch scale it is
+	# no longer worth it: 50 % 4 HP / 50 % 1 HP wins the batch less often than 2 HP.
+	planner = Planner.new()
+	planner.next_round_items = 2
+	s = _state({"shells": ["blank", "live"], "hp_player": 1, "hp_dealer": 4, "max_hp": 4, "endless": true, "dealer_known": [true, false],
+		"items_player": ["magnifying glass", "beer", "expired medicine", "cigarettes"], "items_dealer": ["inverter"]})
+	_check("planner: no medicine gamble in the last own turn of the round", not "item expired medicine" in _own_turns(planner, s), str(_own_turns(planner, s)))
+
+	# Round ends on the batch scale (review v0.6.4): a round end with the dealer
+	# on 1 HP must not buy a death risk when a safe round end wins the batch
+	# almost as often. States from simulated play (normal game batch 2 with the
+	# dealer holding two saws, and DoN) where the certain-win rule alone took
+	# 12.5-25 % death risk; the safe line wins the batch 93-99 % of the time.
+	var risk_cases: Array = [
+		["normal, sim seed 711 batch 2 #83", {"shells": ["live", "live", "blank", "blank", "live"], "hp_player": 4, "hp_dealer": 3, "max_hp": 4,
+			"items_player": ["beer", "beer", "beer", "beer", "cigarettes"], "items_dealer": ["handsaw", "handsaw", "magnifying glass", "handcuffs"]}, 2],
+		["normal, sim seed 711 batch 2 #178", {"shells": ["live", "blank", "blank", "live", "live"], "hp_player": 4, "hp_dealer": 2, "max_hp": 4,
+			"items_player": ["cigarettes", "cigarettes", "beer", "magnifying glass", "magnifying glass"], "items_dealer": ["handcuffs", "handsaw", "handsaw", "cigarettes", "beer"]}, 2],
+		["normal, sim seed 712 batch 2 #171", {"shells": ["live", "blank", "blank", "live", "live"], "hp_player": 4, "hp_dealer": 3, "max_hp": 4,
+			"items_player": ["magnifying glass", "magnifying glass", "cigarettes", "beer", "cigarettes"], "items_dealer": ["handcuffs", "handsaw", "handsaw", "handcuffs", "magnifying glass"]}, 2],
+		["normal, sim seed 21 batch 2", {"shells": ["blank", "blank", "live", "live", "live"], "hp_player": 4, "hp_dealer": 4, "max_hp": 4,
+			"items_player": ["magnifying glass", "magnifying glass", "cigarettes", "handcuffs", "cigarettes"], "items_dealer": ["handsaw", "handcuffs", "magnifying glass", "handsaw"]}, 2],
+		["DoN, dealer with phone and saw", {"shells": ["live", "blank", "blank", "live", "live"], "hp_player": 2, "hp_dealer": 3, "max_hp": 4, "endless": true,
+			"items_player": ["beer"], "items_dealer": ["burner phone", "handsaw"]}, 2],
+	]
+	for rc in risk_cases:
+		planner = Planner.new()
+		planner.next_round_items = rc[2]
+		var st_r := _state(rc[1])
+		var rr: Dictionary = planner.best_action(st_r)
+		var surv_r := -1.0
+		for alt in sv.best_action(st_r)["alternatives"]:
+			if alt["action"] == rr["action"]:
+				surv_r = alt["value"]
+		_check("planner: %s - no death risk for a certain-win round end over a safe one" % rc[0], surv_r > 0.999,
+			"%s: survival %.3f | %s" % [_act_text(rr["action"]), surv_r, _alts(rr)])
+
+	# HP traded for a chance at a certain-win round end (sim seed 157 cycle 127,
+	# DoN; with the certain-win rule alone the bot died in the next round): beer
+	# gives 50 % dealer on 1 HP but 25 % a round end at 1 v 3 HP (batch won
+	# ~94 %); the blank at himself ends the round 3 v 2 (batch won ~99.9 %).
+	planner = Planner.new()
+	planner.next_round_items = 4
+	s = _state({"shells": ["blank", "live", "blank", "live"], "hp_player": 3, "hp_dealer": 3, "max_hp": 3, "endless": true,
+		"items_player": ["beer", "burner phone", "expired medicine"], "items_dealer": ["handcuffs", "handsaw", "adrenaline"]})
+	r = planner.best_action(s)
+	_check("planner: no HP traded for a chance at a certain-win round end", _act_text(r["action"]) == "shoot self", _alts(r))
 
 	# Heavy DoN table (review): 8 items, two adrenaline, slots short, and a
 	# certain batch win in this own turn (cuffs, saw, steal inverter, shoot,
@@ -780,11 +912,11 @@ func _prognosis_tests() -> void:
 	planner.next_round_items = 4
 	var free_dealer := _state({"items_dealer": ["beer"]})
 	var full_dealer := _state({"items_dealer": ["beer", "beer", "beer", "beer", "magnifying glass", "magnifying glass", "magnifying glass", "magnifying glass"]})
-	var on_free: float = planner.evaluate(free_dealer)
-	var on_full: float = planner.evaluate(full_dealer)
+	var on_free: float = planner.item_score(free_dealer)
+	var on_full: float = planner.item_score(full_dealer)
 	planner.weights["dealer_handout"] = 0.0
-	var off_free: float = planner.evaluate(free_dealer)
-	var off_full: float = planner.evaluate(full_dealer)
+	var off_free: float = planner.item_score(free_dealer)
+	var off_full: float = planner.item_score(full_dealer)
 	# Free dealer slots: his upcoming items lower our score.
 	_check("prognosis: dealer handout counts against us", on_free < off_free - 1.0, "on %.2f off %.2f" % [on_free, off_free])
 	# Full dealer slots: his next draws are lost, the term is 0.

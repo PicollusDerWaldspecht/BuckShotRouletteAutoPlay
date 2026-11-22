@@ -3,7 +3,8 @@ extends RefCounted
 ##
 ## Player nodes take the best action, chance nodes average over the outcomes
 ## of GameModel (medicine) and DealerModel (coin flips, medicine, phone). The
-## search runs until the round ends; round ends are scored by evaluate().
+## search runs until the round ends; round ends are scored on the scale of the
+## batch outcome (see "Round ends").
 ## Identical states are cached. Node budget (max_nodes): every root action gets
 ## a fair share of what is left, so late actions are not starved. A state past
 ## the budget is not scored as a round end but by the rest of the round played
@@ -23,7 +24,7 @@ extends RefCounted
 ## Magnifying glass and burner phone give the bot nothing it does not already
 ## know, so the search ignores them, except when using one can matter:
 ## - the next handout will not fit (slots): using one frees a slot. The search
-##   weighs the slot (next handout in evaluate()) against the time it costs, so
+##   weighs the slot (next handout in item_score()) against the time it costs, so
 ##   it does not discard when the batch is won this round anyway (the items are
 ##   gone then) and discards when the round ends with the slots still needed.
 ## - the dealer holds adrenaline: he steals the first fitting player item in
@@ -36,17 +37,40 @@ extends RefCounted
 ## may depend on it) and right after a root action - the bot decides again at
 ## its next real decision, so the values of all root actions stay exact.
 ##
+## Round ends: WIN is the batch won, a death is LOSS (Double or Nothing:
+## death_don). A round end is scored on the same scale, as the batch outcome
+## it leads to: D + (WIN - D) * P(batch won), minus the time to the end of the
+## batch. So every line is worth an affine function of its chance to win the
+## batch, and a death risk inside the round is weighed against the real chance
+## of the safe line (v0.6.3 scored round ends with a linear heuristic, 0-300,
+## although they win the batch 90-99.9 % of the time: risky lines to a won
+## batch looked far better than they are). P(batch won):
+## - certain win: the player opens every round and knows every shell, and every
+##   round has at least one live. So a round that ends with the player alive and
+##   the dealer on 1 HP (2 HP if the player holds a saw) is a won batch: blanks
+##   at himself, the first live at the dealer, before the dealer ever acts.
+##   P = 1, minus the time of the next round's opening.
+## - any other round end: a logistic curve over the player's HP, the dealer's HP
+##   and item_score() (items on both sides, next handout), fitted per mode with
+##   tests/simulate.gd calib (the rest of the batch played from many round ends,
+##   see ROUND_END_FIT).
+##
+## Dominated move: expired medicine on the last shell, own or stolen with
+## adrenaline (if the slots are not short). Its effect only reaches the next
+## round, which starts with the player's own turn - the same gamble is still
+## there, with the new shells known. So the search leaves it out.
+##
 ## Time: every action costs its game time (weights.time per second, player
 ## and dealer actions, durations measured in the recorded games). Among equally
 ## safe lines the faster one wins, e.g. the saw before a live shot that wins the
 ## batch anyway, and no-op items (cigarettes at full HP) are left alone.
 ##
-## Items: each further copy of the same item counts less (item_decay). The
-## next handout is part of the score: every item that will fit is worth what an
-## average draw from the current pool is worth (uniform over item types below
-## their maximum, ItemManager.GrabItem). So free slots have value, a surplus
-## beer may be used up to make room, and in Double or Nothing holding a type at
-## its maximum (taking it out of the pool) is rewarded.
+## Items (item_score()): each further copy of the same item counts less
+## (item_decay). The next handout is part of the score: every item that will
+## fit is worth what an average draw from the current pool is worth (uniform
+## over item types below their maximum, ItemManager.GrabItem). So free slots
+## have value, a surplus beer may be used up to make room, and in Double or
+## Nothing holding a type at its maximum (taking it out of the pool) is rewarded.
 
 const GM = preload("game_model.gd")
 const DM = preload("dealer_model.gd")
@@ -55,12 +79,12 @@ const WIN := 1000.0
 const LOSS := -1000.0
 const NO_EFFECT_ITEMS := [GM.ITEM_MAGNIFIER, GM.ITEM_PHONE]
 
-## Score of a round end. Tuned with tools/simulate.ps1 -Mode tune (21.11.2026,
-## coordinate search, seed 3) and checked on fresh seeds (seed 21): SCORE 2.26 -> 2.09.
+## Weights of item_score() and the time / death values. The item weights were
+## tuned with tools/simulate.ps1 -Mode tune (21.11.2026, coordinate search,
+## seed 3; fresh seed 21: SCORE 2.26 -> 2.09), together with HP weights that the
+## fitted batch win curve replaced in v0.6.4 (ROUND_END_FIT; refit it after
+## changing these).
 var weights := {
-	"hp_player": 60.0,        # tuned (was 40)
-	"hp_dealer": -15.0,       # tuned (was -30)
-	"one_hp": -25.0,          # extra penalty for ending a round on 1 HP
 	"dealer_items": -0.6,     # dealer items count against us, but he uses them badly
 	"item_decay": 0.6,        # value factor for every further copy of an item
 	"next_handout": 1.5,      # weight of the expected value of the next handout (tuned, was 1.0)
@@ -75,11 +99,12 @@ var weights := {
 	# SCORE 1.74 -> 1.65 and 2.13 -> 2.08 with 1.0; 2.0 was no better than off.
 	"dealer_handout": 1.0,
 	# Score of the player's death in Double or Nothing (normal game: LOSS).
-	# A death there loses the whole run, a batch win is only one step, so a
-	# risky win (e.g. 75 % WIN / 25 % death) must not beat a safe round end.
-	# Death analysis (tests/simulate.gd deaths), 400 DoN cycles per seed:
-	# deaths 2 -> 1 (seed 61) and 4 -> 2 (seed 71) with -3000; -2000 no better
-	# than -1000, -6000 same as -3000.
+	# Since round ends are on the batch scale (v0.6.4), every value is
+	# D + (WIN - D) * P(batch won) - time, so D no longer sets the risk attitude
+	# (that is P itself), only the exchange rate of time: 1 % batch win chance
+	# = 40 points = 2000 s in DoN, 20 points = 1000 s in the normal game.
+	# (v0.6.3 death analysis, with round ends on the heuristic scale: deaths
+	# 2 -> 1 (seed 61) and 4 -> 2 (seed 71) with -3000 instead of -1000.)
 	"death_don": -3000.0,
 }
 ## Item maxima per side (amount_main / amount_active in DoN), Notion page 4.
@@ -93,6 +118,31 @@ const ITEM_MAX_DON := {
 ## Game seconds per action, measured in the recorded games
 ## (testdata/playtests, decision to next decision, divided out by time_scale).
 const SHOT_SECONDS := 10.5          # any shot, player or dealer
+## Game seconds from a round end to the dealer's death in the next round when
+## that is certain: round change plus the opening shots, median of the 40 round
+## changes in testdata/playtests (24-79 s). Keeps a win in this round ahead of
+## a certain win in the next one.
+const NEXT_ROUND_WIN_SECONDS := 50.0
+## Game seconds from any other round end to the end of the batch (round change
+## and at least one more round); keeps a certain win ahead of a round end that
+## is almost one.
+const REST_SECONDS := 90.0
+## P(batch won) at a round end that is not a certain win, a logistic curve:
+## logit = a + b * item_score() + c * player HP + d * dealer HP, [a, b, c, d] per
+## mode. Fitted with tests/simulate.gd calib / calibfit: logistic regression
+## over the outcomes of the rest of the batch, played 8 times from every round
+## end of the planner's games and from the same ends with less player HP (the
+## low HP ends that risky decisions compare are rare in play).
+## Data (22.11.2026): 1843 DoN / 6685 normal round ends, 144 / 1238 batches
+## lost; seeds 1001-1016, 1101-1115, 1201-1208 / 2001-2016, 2101-2116.
+## The dealer's HP counts almost as much as the player's own (normal game,
+## player on 1 HP: 97 % of the batches won against a dealer on 2 HP, 70 %
+## against 6), items about 0.3 HP per 10 points in the normal game and 0.6 HP
+## in Double or Nothing (stronger items, kept for the whole batch).
+const ROUND_END_FIT := {
+	"don": [2.1761, 0.08666, 1.3608, -0.9097],
+	"normal": [3.3046, 0.04050, 1.2850, -0.8524],
+}
 const DEALER_ITEM_SECONDS := 6.0    # one dealer item
 const ITEM_SECONDS := {
 	GM.ITEM_BEER: 7.5, GM.ITEM_CIGARETTES: 6.8, GM.ITEM_HANDCUFFS: 6.0, GM.ITEM_HANDSAW: 6.3,
@@ -163,8 +213,8 @@ func best_action(state: Dictionary) -> Dictionary:
 
 
 ## The magnifiers / phones that make the next handout fit (as many as needed
-## and available), each picked by the round end score (in DoN a type held at
-## its maximum stays out of the draw pool).
+## and available), each picked by item_score() (in DoN a type held at its
+## maximum stays out of the draw pool).
 func _discard_names(state: Dictionary) -> Array:
 	var names: Array = []
 	var s2: Dictionary = GM.copy(state)
@@ -176,7 +226,7 @@ func _discard_names(state: Dictionary) -> Array:
 			if name in s2["items_player"]:
 				var s3: Dictionary = GM.copy(s2)
 				s3["items_player"].erase(name)
-				var v: float = evaluate(s3)
+				var v: float = item_score(s3)
 				if v > pick_value:
 					pick_value = v
 					pick = name
@@ -239,8 +289,16 @@ func search_actions(state: Dictionary) -> Array:
 	for a in GM.player_actions(state):
 		if a["type"] == "item" and a["name"] in NO_EFFECT_ITEMS and not no_effect_ok:
 			continue
+		if dominated(state, a):
+			continue
 		actions.append(a)
 	return actions
+
+
+## Moves that are never better than another one (see the header): expired
+## medicine (own or stolen) on the last shell while the slots are not short.
+func dominated(state: Dictionary, a: Dictionary) -> bool:
+	return a["type"] in ["item", "steal"] and a["name"] == GM.ITEM_MEDICINE and state["shells"].size() == 1 and not slots_short(state)
 
 
 func _action_value(state: Dictionary, action: Dictionary, shots_only := false, root := false) -> float:
@@ -340,7 +398,7 @@ static func _move_rank(s: Dictionary, a: Dictionary, live: bool) -> int:
 
 ## Value of the rest of the round when the player only shoots (lower bound,
 ## used past the node budget). Has its own cache and cap; past the cap the
-## round end heuristic is used.
+## state is scored like a round end.
 func _shot_value(s: Dictionary) -> float:
 	if s["result"] != "":
 		return terminal(s)
@@ -350,7 +408,7 @@ func _shot_value(s: Dictionary) -> float:
 	_shot_nodes += 1
 	var best: float
 	if _shot_nodes > max_nodes * 4:
-		best = evaluate(s)
+		best = round_end_value(s)
 	else:
 		best = maxf(_action_value(s, {"type": "shoot", "target": "self"}, true),
 			_action_value(s, {"type": "shoot", "target": "dealer"}, true))
@@ -366,17 +424,42 @@ func terminal(s: Dictionary) -> float:
 			return WIN
 		"player_dead":
 			return weights["death_don"] if s["endless"] else LOSS
-	return evaluate(s)
+		"round_over":
+			if certain_next_round_win(s):
+				return WIN - weights["time"] * NEXT_ROUND_WIN_SECONDS
+	return round_end_value(s)
 
 
-## Heuristic score of a state (used at round ends and when the budget is spent).
-func evaluate(s: Dictionary) -> float:
+## Score of a round end that is not a certain win (see the header): the batch
+## outcome D + (WIN - D) * P(batch won), P from batch_win_chance().
+func round_end_value(s: Dictionary) -> float:
 	if objective == "survival":
 		return 1.0
-	var v: float = weights["hp_player"] * s["hp_player"] + weights["hp_dealer"] * s["hp_dealer"]
-	if s["hp_player"] == 1:
-		v += weights["one_hp"]
-	v += inventory_value(s, "player")
+	var d: float = weights["death_don"] if s["endless"] else LOSS
+	return d + (WIN - d) * batch_win_chance(s) - weights["time"] * REST_SECONDS
+
+
+## Estimated chance to win the batch from a round end that is not a certain win.
+func batch_win_chance(s: Dictionary) -> float:
+	var f: Array = ROUND_END_FIT["don" if s["endless"] else "normal"]
+	var z: float = f[0] + f[1] * item_score(s) + f[2] * s["hp_player"] + f[3] * s["hp_dealer"]
+	return 1.0 / (1.0 + exp(-z))
+
+
+## True if the batch is won for sure after this round end (see the header):
+## the player is alive and his opening turn of the next round kills the dealer.
+static func certain_next_round_win(s: Dictionary) -> bool:
+	if s["hp_player"] <= 0:
+		return false
+	var damage := 2 if GM.ITEM_HANDSAW in s["items_player"] else 1
+	return s["hp_dealer"] <= damage
+
+
+## Item part of the round end score (see the header): the items on both sides
+## (the dealer's count against us) and the next handout of both sides. Enters
+## P(batch won) in batch_win_chance(); compared directly only to pick a discard.
+func item_score(s: Dictionary) -> float:
+	var v: float = inventory_value(s, "player")
 	v += weights["dealer_items"] * inventory_value(s, "dealer")
 	if next_round_items > 0:
 		var fits: int = mini(next_round_items, 8 - s["items_player"].size())

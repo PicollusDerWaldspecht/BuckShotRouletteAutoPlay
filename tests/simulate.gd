@@ -16,7 +16,10 @@ extends SceneTree
 ##   don <attempts> <seed> [json]     Double or Nothing: whole cycles of 3 random
 ##                                    batches (RoundManager.GenerateRandomBatches),
 ##                                    simple rules vs planner (with overrides)
-##   deaths <attempts> <seed> [json]  DoN cycles with the planner; every death is
+##   deaths <attempts> <seed> [json] [normal]
+##                                    DoN cycles with the planner (with "normal": the
+##                                    3 batches of the normal game, same seeds as
+##                                    compare); every death is
 ##                                    printed with its fatal round and, per decision,
 ##                                    the best possible and the chosen survival chance,
 ##                                    the survival chance of small changes of the fatal
@@ -31,8 +34,24 @@ extends SceneTree
 ##                                    move and then the planner to the end of the batch,
 ##                                    <samples> times with the same random numbers per
 ##                                    move; prints how often the batch is survived
+##   calib <attempts> <seed> <don|normal> [continuations] [lower] [json]
+##                                    round end calibration: at every round end of
+##                                    the planner's games that does not win the batch
+##                                    for sure, plays the rest of the batch
+##                                    <continuations> times (own random numbers) and
+##                                    prints one line "CALIB {...}" (item score, HP,
+##                                    state, batches won); lower = 1 adds the same
+##                                    round end with less player HP (the low HP round
+##                                    ends that decisions compare, rare in play); at
+##                                    the end the logistic fit of P(batch won),
+##                                    logit = a + b * item score + c * player HP
+##                                    + d * dealer HP (planner.batch_win_chance),
+##                                    and its calibration by item score and by HP
+##   calibfit <dir>                   the same fit per mode over the CALIB lines of
+##                                    all *.txt files in <dir> (pooled runs; the
+##                                    planner's ROUND_END_FIT comes from this)
 ##   check <attempts> <seed> <json>   planner defaults vs the given overrides
-##                                    (e.g. {"weights.hp_player":60}) on batches 2+3
+##                                    (e.g. {"weights.next_handout":1.0}) on batches 2+3
 ##
 ## Metrics per batch attempt: win, damage taken (sum of HP lost), rounds that
 ## end on 1 HP, items lost to full slots. Score (lower is better):
@@ -49,6 +68,12 @@ var _decisions := 0
 var _cuts := 0
 var _max_nodes_seen := 0
 var _last_value := 0.0
+var _calib := false
+var _calib_k := 8
+var _calib_lower := false
+var _calib_depth := 0
+var _calib_tag: Array = []
+var _calib_rows: Array = []
 
 # Normal game rounds per batch (Notion page 1): [live, blank, items].
 const BATCHES := [
@@ -65,7 +90,6 @@ const MAX_ROUNDS := 30   # safety stop for one batch attempt
 
 # Parameters the tuner may change: [planner field, key or "" for a weight].
 const TUNABLE := [
-	["weights", "hp_player"], ["weights", "hp_dealer"], ["weights", "one_hp"],
 	["weights", "dealer_items"], ["weights", "item_decay"], ["weights", "next_handout"],
 	["item_values", "handsaw"], ["item_values", "handcuffs"], ["item_values", "beer"],
 	["item_values", "cigarettes"],
@@ -87,12 +111,19 @@ func _init() -> void:
 		_don = true
 		_don_compare(attempts, seed, JSON.parse_string(args[3]) if args.size() > 3 else {})
 	elif mode == "deaths":
-		_don = true
+		_don = not (args.size() > 4 and args[4] == "normal")
 		_record = true
 		_deaths(attempts, seed, JSON.parse_string(args[3]) if args.size() > 3 else {})
 	elif mode == "lookahead":
 		_don = true
 		_lookahead(args[1], int(args[2]), int(args[3]), int(args[4]), int(args[5]), int(args[6]) if args.size() > 6 else 1)
+	elif mode == "calib":
+		_don = args.size() > 3 and args[3] == "don"
+		_calib_k = int(args[4]) if args.size() > 4 else 8
+		_calib_lower = args.size() > 5 and args[5] == "1"
+		_calib_run(attempts, seed, JSON.parse_string(args[6]) if args.size() > 6 else {})
+	elif mode == "calibfit":
+		_calib_fit_dir(args[1])
 	elif mode == "check":
 		_check_overrides(attempts, seed, JSON.parse_string(args[3]) if args.size() > 3 else {})
 	else:
@@ -168,8 +199,8 @@ func _don_compare(attempts: int, seed: int, overrides: Dictionary) -> void:
 		var surv := PackedStringArray()
 		for n in [1, 2, 3, 5, 10]:
 			surv.append("%d: %.1f %%" % [n, pow(m["cycle_win"], n) * 100.0])
-		print("  %-8s | cycle won %5.1f %% | batch win %5.1f %% | dmg/batch %.2f | item uses/cycle %.1f | lost/cycle %.2f | game time/won cycle %.0f s | survive N cycles %s | SCORE %.2f | %d ms | budget cuts %d / %d decisions, max nodes %d" % [
-			policy, m["cycle_win"] * 100.0, m["batch_win"] * 100.0, m["damage"], m["item_uses"], m["lost"], m["seconds"], ", ".join(surv), m["score"], Time.get_ticks_msec() - t0, _cuts, _decisions, _max_nodes_seen])
+		print("  %-8s | cycle won %5.1f %% (%d deaths) | batch win %5.1f %% | dmg/batch %.2f | item uses/cycle %.1f | lost/cycle %.2f | game time/won cycle %.0f s | survive N cycles %s | SCORE %.2f | %d ms | budget cuts %d / %d decisions, max nodes %d" % [
+			policy, m["cycle_win"] * 100.0, m["deaths"], m["batch_win"] * 100.0, m["damage"], m["item_uses"], m["lost"], m["seconds"], ", ".join(surv), m["score"], Time.get_ticks_msec() - t0, _cuts, _decisions, _max_nodes_seen])
 
 
 ## Plays `attempts` DoN cycles. All 3 batch configs of a cycle are drawn first,
@@ -208,6 +239,7 @@ func _run_don(policy: String, overrides: Dictionary, attempts: int, seed: int) -
 	var deaths: float = attempts - cycles_won
 	return {
 		"cycle_win": float(cycles_won) / attempts,
+		"deaths": attempts - cycles_won,
 		"batch_win": float(batches_won) / batches_played,
 		"damage": damage / batches_played,
 		"item_uses": item_uses / attempts,
@@ -220,19 +252,28 @@ func _run_don(policy: String, overrides: Dictionary, attempts: int, seed: int) -
 # --- death analysis -------------------------------------------------------------
 
 func _deaths(attempts: int, seed: int, overrides: Dictionary) -> void:
-	print("== death analysis: %d DoN cycles, seed %d, overrides %s" % [attempts, seed, JSON.stringify(overrides)])
+	print("== death analysis: %d %s, seed %d, overrides %s" % [attempts, "DoN cycles" if _don else "normal-game attempts per batch", seed, JSON.stringify(overrides)])
 	var deaths: Array = []
 	for i in range(attempts):
-		rng.seed = seed * 100003 + i
-		var cfgs: Array = [_don_batch(), _don_batch(), _don_batch()]
-		for b in range(3):
-			var res := _play_batch(b, "planner", overrides, cfgs[b])
-			if not res["won"]:
-				res["cycle"] = i
-				res["batch"] = b
-				deaths.append(res)
-				break
-	print("  %d deaths in %d cycles" % [deaths.size(), attempts])
+		if _don:
+			rng.seed = seed * 100003 + i
+			var cfgs: Array = [_don_batch(), _don_batch(), _don_batch()]
+			for b in range(3):
+				var res := _play_batch(b, "planner", overrides, cfgs[b])
+				if not res["won"]:
+					res["cycle"] = i
+					res["batch"] = b
+					deaths.append(res)
+					break
+		else:
+			for b in range(3):
+				rng.seed = seed * 100003 + b * 1009 + i   # as in _run (compare)
+				var res := _play_batch(b, "planner", overrides)
+				if not res["won"]:
+					res["cycle"] = i
+					res["batch"] = b
+					deaths.append(res)
+	print("  %d deaths in %d %s" % [deaths.size(), attempts, "cycles" if _don else "attempts per batch"])
 	var sp = Planner.new()
 	sp.objective = "survival"
 	var avoidable := 0
@@ -273,10 +314,20 @@ func _deaths(attempts: int, seed: int, overrides: Dictionary) -> void:
 		for k in sens:
 			parts.append("%s %.3f" % [k, sens[k]])
 		print("   => fatal round start, survival if: " + ", ".join(parts))
-		var rec := {"cycle": d["cycle"], "batch": d["batch"], "round": d["round"], "cfg": d["cfg"], "rounds": d["rounds"],
+		var rec := {"m": "don" if _don else "normal", "cycle": d["cycle"], "batch": d["batch"], "round": d["round"], "cfg": d["cfg"], "rounds": d["rounds"],
 			"smax_start": round_start_smax, "worst_gap": worst_gap, "sensitivity": sens}
-		print("DEATHJSON " + JSON.stringify(rec))
+		_print_long("DEATHJSON " + JSON.stringify(rec))
 	print("== summary: %d deaths, %d with a riskier-than-needed decision, %d where every decision was the safest" % [deaths.size(), avoidable, luck_only])
+
+
+## print() cuts a line after 16383 characters and drops its newline (long
+## batches of the normal game); long records go out in pieces instead.
+func _print_long(line: String) -> void:
+	var i := 0
+	while i < line.length():
+		printraw(line.substr(i, 4000))
+		i += 4000
+	print("")
 
 
 ## Survival chance (best play) of the fatal round's start state and of small
@@ -322,6 +373,7 @@ func _lookahead(path: String, death_i: int, round_pos: int, decision_i: int, sam
 		if at >= 0:
 			deaths.append(JSON.parse_string(line.substr(at + 10)))
 	var d: Dictionary = deaths[death_i]
+	_don = d.get("m", "don") == "don"
 	var rounds: Array = d["rounds"]
 	var rr: Dictionary = rounds[round_pos if round_pos >= 0 else rounds.size() + round_pos]
 	var decisions: Array = []
@@ -398,6 +450,218 @@ func _check_overrides(attempts: int, seed: int, overrides: Dictionary) -> void:
 	for label in ["defaults", "overrides"]:
 		var m := _run("planner", {} if label == "defaults" else overrides, [1, 2], attempts, seed)
 		print("  %-9s | %s" % [label, _format(m)])
+
+
+# --- round end calibration ------------------------------------------------------
+
+func _calib_run(attempts: int, seed: int, overrides: Dictionary) -> void:
+	_calib = true
+	print("== calib: %s, %d %s, seed %d, %d continuations per round end%s, overrides %s" % [
+		"Double or Nothing" if _don else "normal game", attempts, "cycles" if _don else "attempts per batch", seed, _calib_k,
+		" (also with less player HP)" if _calib_lower else "", JSON.stringify(overrides)])
+	var t0 := Time.get_ticks_msec()
+	for i in range(attempts):
+		if _don:
+			rng.seed = seed * 100003 + i
+			var cfgs: Array = [_don_batch(), _don_batch(), _don_batch()]
+			for b in range(3):
+				_calib_tag = [seed, i, b]
+				if not _play_batch(b, "planner", overrides, cfgs[b])["won"]:
+					break
+		else:
+			for b in range(3):
+				rng.seed = seed * 100003 + b * 1009 + i
+				_calib_tag = [seed, i, b]
+				_play_batch(b, "planner", overrides)
+	_calib_summary()
+	print("  %d s" % ((Time.get_ticks_msec() - t0) / 1000))
+
+
+## One round end that does not win the batch for sure (and with _calib_lower
+## the same end with less player HP: 1 .. HP-1; in the final showdown 3 .. HP-1
+## and 1 with the wire cut): plays the rest of the batch _calib_k times from it
+## (own random numbers; the main game's stream is restored afterwards, so the
+## recorded games stay the same).
+func _calib_point(b: int, policy: String, overrides: Dictionary, batch: Dictionary, round_i: int, next_items: int, s: Dictionary) -> void:
+	if Planner.certain_next_round_win(s):
+		return
+	_calib_one(b, policy, overrides, batch, round_i, next_items, s, false)
+	if not _calib_lower or s["wire_player"]:
+		return
+	for hp in range(1, s["hp_player"]):
+		var v: Dictionary = GM.copy(s)
+		v["hp_player"] = hp
+		if s["final_showdown"] and hp <= 2:
+			if hp == 2:
+				continue
+			v["wire_player"] = true
+		_calib_one(b, policy, overrides, batch, round_i, next_items, v, true)
+
+
+func _calib_one(b: int, policy: String, overrides: Dictionary, batch: Dictionary, round_i: int, next_items: int, s: Dictionary, variant: bool) -> void:
+	var ev = Planner.new()
+	_apply(ev, overrides)
+	ev.next_round_items = next_items
+	var item_s: float = ev.item_score(s)
+	var saved: int = rng.state
+	var wins := 0
+	_calib_depth += 1
+	for k in range(_calib_k):
+		rng.seed = hash([_calib_tag, round_i, k])
+		var r := _play_rounds(b, policy, overrides, batch, round_i + 1, s["hp_player"], s["hp_dealer"],
+			s["items_player"].duplicate(), s["items_dealer"].duplicate(), s["wire_player"], s["wire_dealer"])
+		if r["won"]:
+			wins += 1
+	_calib_depth -= 1
+	rng.state = saved
+	var row := {"m": "don" if _don else "normal", "v": variant, "b": b, "r": round_i, "mx": batch["hp"], "hp": s["hp_player"], "hd": s["hp_dealer"],
+		"is": item_s, "ip": s["items_player"], "id": s["items_dealer"], "wp": s["wire_player"], "wd": s["wire_dealer"],
+		"nx": batch["rounds"][mini(round_i + 1, 4)], "w": wins, "k": _calib_k}
+	_calib_rows.append(row)
+	print("CALIB " + JSON.stringify(row))
+
+
+## Reads the CALIB lines of every *.txt in dir and prints the fit per mode.
+func _calib_fit_dir(dir: String) -> void:
+	print("== calibfit: %s" % dir)
+	for f in DirAccess.get_files_at(dir):
+		if not f.ends_with(".txt"):
+			continue
+		var text := FileAccess.get_file_as_string(dir.path_join(f))
+		for line in text.split("\n"):
+			if line.begins_with("CALIB "):
+				var row = JSON.parse_string(line.substr(6))
+				if row is Dictionary:
+					_calib_rows.append(row)
+	_calib_summary()
+
+
+func _calib_summary() -> void:
+	var pool: Array = _calib_rows
+	for mode in ["don", "normal"]:
+		var rows: Array = pool.filter(func(row): return row["m"] == mode)
+		if rows.is_empty():
+			continue
+		var xs: Array = []
+		var ws: Array = []
+		var ns: Array = []
+		var lost := 0.0
+		for row in rows:
+			xs.append(_calib_x(row))
+			ws.append(float(row["w"]))
+			ns.append(float(row["k"]))
+			lost += row["k"] - row["w"]
+		var fit := _fit_logistic(xs, ws, ns)
+		if fit.is_empty():
+			print("  %s: %d round ends, %d batches lost: no fit (too few losses)" % [mode, xs.size(), lost])
+			continue
+		print("  %s: %d round ends, %d batches lost of %d, fit [a, b, c, d] = [%.4f, %.5f, %.4f, %.4f]" % [
+			mode, xs.size(), lost, ns.reduce(func(acc, n): return acc + n, 0.0), fit[0], fit[1], fit[2], fit[3]])
+		var bins := [-1e9, 0.0, 20.0, 40.0, 60.0, 1e9]
+		for j in range(bins.size() - 1):
+			_calib_line(rows, "items %4.0f..%-4.0f  " % [maxf(bins[j], -99.0), minf(bins[j + 1], 999.0)], fit, func(row): return row["is"] >= bins[j] and row["is"] < bins[j + 1])
+		for hp in range(1, 7):
+			_calib_line(rows, "player HP %d       " % hp, fit, func(row): return row["hp"] == hp)
+		for hd in range(2, 7):
+			_calib_line(rows, "player 1 HP v %d   " % hd, fit, func(row): return row["hp"] == 1 and row["hd"] == hd)
+
+
+func _calib_line(rows: Array, label: String, fit: Array, pick: Callable) -> void:
+	var n := 0.0
+	var w := 0.0
+	var pred := 0.0
+	for row in rows:
+		if pick.call(row):
+			n += row["k"]
+			w += row["w"]
+			pred += row["k"] * _calib_p(fit, row)
+	if n > 0:
+		print("    %s | %6d runs | won %.4f | fit %.4f" % [label, n, w / n, pred / n])
+
+
+## Features of a round end for the batch win curve (planner.batch_win_chance):
+## [1, item score, player HP, dealer HP].
+static func _calib_x(row: Dictionary) -> Array:
+	return [1.0, float(row["is"]), float(row["hp"]), float(row["hd"])]
+
+
+static func _calib_p(fit: Array, row: Dictionary) -> float:
+	var x := _calib_x(row)
+	var z := 0.0
+	for i in range(x.size()):
+		z += fit[i] * x[i]
+	return 1.0 / (1.0 + exp(-z))
+
+
+## Logistic regression on binomial data (wins of n at features x), Newton's
+## method; empty if the system is singular (e.g. no batch lost at all).
+func _fit_logistic(xs: Array, ws: Array, ns: Array) -> Array:
+	var k: int = xs[0].size()
+	var w: Array = []
+	for i in range(k):
+		w.append(0.0)
+	for it in range(100):
+		var g: Array = []
+		var h: Array = []
+		for i in range(k):
+			g.append(0.0)
+			var hr: Array = []
+			for m in range(k):
+				hr.append(0.0)
+			h.append(hr)
+		for j in range(xs.size()):
+			var x: Array = xs[j]
+			var z := 0.0
+			for i in range(k):
+				z += w[i] * x[i]
+			var p := 1.0 / (1.0 + exp(-z))
+			var r: float = ws[j] - ns[j] * p
+			var hh: float = ns[j] * p * (1.0 - p)
+			for i in range(k):
+				g[i] += r * x[i]
+				for m in range(k):
+					h[i][m] += hh * x[i] * x[m]
+		var d := _solve(h, g)
+		if d.is_empty():
+			return []
+		var step := 0.0
+		for i in range(k):
+			w[i] += d[i]
+			step = maxf(step, absf(d[i]))
+		if step > 50.0:
+			return []   # diverges: (almost) no batch lost
+		if step < 1e-10:
+			break
+	return w
+
+
+## Gaussian elimination with partial pivoting; empty if singular.
+static func _solve(a: Array, b: Array) -> Array:
+	var n := b.size()
+	var m: Array = []
+	for i in range(n):
+		var row: Array = a[i].duplicate()
+		row.append(b[i])
+		m.append(row)
+	for c in range(n):
+		var piv := c
+		for i in range(c + 1, n):
+			if absf(m[i][c]) > absf(m[piv][c]):
+				piv = i
+		if absf(m[piv][c]) < 1e-9:
+			return []
+		var t: Array = m[c]
+		m[c] = m[piv]
+		m[piv] = t
+		for i in range(n):
+			if i != c:
+				var f: float = m[i][c] / m[c][c]
+				for j in range(c, n + 1):
+					m[i][j] -= f * m[c][j]
+	var x: Array = []
+	for i in range(n):
+		x.append(m[i][n] / m[i][i])
+	return x
 
 
 # --- tune ---------------------------------------------------------------------
@@ -508,6 +772,8 @@ func _play_rounds(b: int, policy: String, overrides: Dictionary, batch: Dictiona
 			return res
 		if s["result"] == "player_dead":
 			return res
+		if _calib and _calib_depth == 0:
+			_calib_point(b, policy, overrides, batch, round_i, next_items, s)
 		if s["hp_player"] == 1:
 			res["one_hp"] += 1
 		hp_p = s["hp_player"]

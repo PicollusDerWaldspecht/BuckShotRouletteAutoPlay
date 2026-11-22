@@ -13,6 +13,10 @@ Recorded game states for checking the dealer model and the AutoPlay logic agains
 
 ## Recordings
 
+### `2026-11-22_autoplay-v0.6.4_don-target60000_x4_actions.jsonl` / `_states.jsonl`
+
+AutoPlay v0.6.4 (round ends on the batch scale) at 4x with `--autoplay-don-target=60000`, Steam closed: cycle 1 won at 44367 (double), cycle 2 won at 88734 (money taken), ending, menu, 4.2 minutes. 31 planner decisions, median 15 ms, slowest 4.2 s; 4 decisions hit the node budget (adrenaline on both sides, 7-8 items per side, 6-8 shells), no fallback search needed. 12 item uses, no magnifier / phone. All 30 replayable decisions replay against the model.
+
 ### `2026-11-21_autoplay-v0.6.3_normal_x4_actions.jsonl` / `_states.jsonl`
 
 AutoPlay v0.6.3, normal game at 4x, Steam closed: all 3 batches won without dying, ending, menu, 2.8 minutes. 22 planner decisions, median 2 ms, slowest 0.34 s, no budget cut. The final round (batch 3 round 2) started with 8 items (3 magnifiers) and a handout of 4: the old rule would have used all 3 magnifiers first (about 20 game s); v0.6.3 kept them and won the game in that round. Its first decision shot the blank at the dealer (522.7 vs 56.5 for shooting itself): the dealer then spends his magnifiers, handcuffs and saw on the blanks (model and game agree). The only grab without a placement is the spook event (batch 2, round 2). All 21 replayable decisions replay against the model.

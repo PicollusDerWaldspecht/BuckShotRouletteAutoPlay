@@ -7,7 +7,7 @@
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File tools\simulate.ps1 -Attempts 500 -Seed 7
   powershell -ExecutionPolicy Bypass -File tools\simulate.ps1 -Mode tune -Attempts 200 -Seed 3 -Sweeps 1
-  powershell -ExecutionPolicy Bypass -File tools\simulate.ps1 -Mode check -Attempts 300 -Seed 21 -Overrides '{"weights.hp_player":60}'
+  powershell -ExecutionPolicy Bypass -File tools\simulate.ps1 -Mode check -Attempts 300 -Seed 21 -Overrides '{"weights.next_handout":1.0}'
   powershell -ExecutionPolicy Bypass -File tools\simulate.ps1 -Mode deaths -Attempts 400 -Seed 17
 #>
 param(
