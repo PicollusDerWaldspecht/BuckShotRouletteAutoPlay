@@ -162,11 +162,27 @@ const REST_SECONDS := 90.0
 ## or Nothing (dealer on 2-4 HP) 99.1 % against 2 HP, 92.7 % against 4 (with a
 ## beer 99.6 % / 96.5 %). 10 item points are worth about 0.5 HP in the normal
 ## game and 0.6 HP in Double or Nothing.
-## Known misfit (in all three data sets): in the final showdown at 1 HP a dealer
-## on 6 HP is beaten about as often as one on 5 (0.69-0.75 vs 0.64-0.79 of the
-## batches; the curve says 0.61-0.66 vs 0.69-0.81). The curve overvalues
-## bringing him below 6 HP there, and in rare positions (1-HP copies of real
-## decisions) the bot risks the round for that.
+## Known misfits, measured with paired variants of round ends (tests/simulate.gd
+## cvar on the games of v0.6.5, seeds 9601-9628, 23.11.2026), kept on purpose:
+## - The dealer's HP counts in sawed lives, not linearly: a saw doubles a live,
+##   and in the final showdown he is beaten at 2 HP (his wire). At 1 HP the step
+##   from 5 to 6 dealer HP costs 0.04 of the batches (the curve says 0.19), 4 -> 5
+##   0.22 (0.16), 3 -> 4 0.06 (0.08); so in rare positions the bot risks the round
+##   to bring him below 6 HP. Counting his HP per stage in sawed lives fixes that
+##   (rollouts from 1-HP copies of real decisions: -0.5 deaths per 1000 such
+##   decisions), but in the games it changed no death (+0.05 +- 0.06 per 1000
+##   batches) and made batches 1.2 s longer: the rest of the batch costs
+##   REST_SECONDS whatever his HP, so a cheap 5 -> 6 step at full HP lets the bot
+##   leave him on 6.
+## - In batch 2 the player's items count about twice as much as the curve says
+##   (one item, not a magnifier, less at 1 HP: 0.079 of the batches, the curve
+##   0.040). Item slopes per stage fit that, but then the bot keeps its saws in
+##   batch 2 (35 % of its 1-2 HP round ends hold one, v0.6.5 0.6 %), and there the
+##   curve's item value does not hold (those round ends lose 2.3x as often as it
+##   says): +0.17 +- 0.12 deaths per 1000 batches, 4 s longer. What an item is
+##   worth depends on its type and on how the play uses it.
+## - The dealer's items count about 0.4x as much as the player's: his magnifier
+##   and saw more than their item value, his handcuffs hardly at all.
 const ROUND_END_FIT := {
 	"don": [2.7779, 0.08713, 1.4953, -1.0852, 0.7749],
 	"normal": [3.4242, 0.05730, 1.1884, -1.0929, 1.0457],
