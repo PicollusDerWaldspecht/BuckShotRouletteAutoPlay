@@ -566,11 +566,107 @@ func _planner_tests() -> void:
 		beer_gain[false] > 0.9 and beer_gain[false] < 1.6 and beer_gain[true] > 0.6 and beer_gain[true] < 1.4, str(beer_gain))
 	_check("planner: batch scale - the dealer's beers do not count as ours", dealer_beer_gain[false] < 0.0 and dealer_beer_gain[true] < 0.0, str(dealer_beer_gain))
 	# A round end that is almost a certain win still scores below a certain win:
-	# it needs the round change and at least one more round (REST_SECONDS).
+	# it needs the round change and at least one more round (rest_seconds()).
 	var t_hi := _state({"shells": [], "hp_player": 4, "hp_dealer": 2, "endless": true, "result": "round_over",
 		"items_player": ["handcuffs", "cigarettes", "beer", "beer", "inverter", "inverter", "adrenaline", "adrenaline"]})
 	_check("planner: an almost certain round end scores below a certain win", pl_b.batch_win_chance(t_hi) > 0.999 and pl_b.terminal(t_hi) < pl_b.terminal(t1),
 		"P %.5f: %.2f vs %.2f" % [pl_b.batch_win_chance(t_hi), pl_b.terminal(t_hi), pl_b.terminal(t1)])
+	var t_hi_n := _state({"shells": [], "hp_player": 4, "hp_dealer": 2, "result": "round_over",
+		"items_player": ["handcuffs", "handcuffs", "cigarettes", "beer", "beer", "beer", "beer", "magnifying glass"]})
+	_check("planner: an almost certain round end scores below a certain win (normal game)", pl_b.batch_win_chance(t_hi_n) > 0.999 and pl_b.terminal(t_hi_n) < pl_b.terminal(t1),
+		"P %.5f: %.2f vs %.2f" % [pl_b.batch_win_chance(t_hi_n), pl_b.terminal(t_hi_n), pl_b.terminal(t1)])
+	# In the final showdown the rest of the batch takes longer the more HP the
+	# dealer has (measured with calib / cvar), in sawed lives like the batch win
+	# chance: from 4 to 5 HP the largest step. Batch 1-2 and Double or Nothing keep
+	# the fixed REST_SECONDS (in batch 2 the measured times traded safety for
+	# speed at a loss). It is never shorter than the opening of the next round
+	# after a certain win.
+	var rest := func(hd: int, mx: int, endless := false) -> float:
+		return Planner.rest_seconds(_state({"shells": [], "hp_player": mx, "hp_dealer": hd, "max_hp": mx, "final_showdown": mx == 6 and not endless,
+			"endless": endless, "result": "round_over"}))
+	var r_fs: Array = [rest.call(3, 6), rest.call(4, 6), rest.call(5, 6), rest.call(6, 6)]
+	_check("planner: rest of the batch - final showdown longer with more dealer HP, in sawed lives",
+		r_fs[0] < r_fs[1] and r_fs[1] < r_fs[2] and r_fs[2] < r_fs[3]
+		and r_fs[2] - r_fs[1] > r_fs[1] - r_fs[0] and r_fs[2] - r_fs[1] > r_fs[3] - r_fs[2], str(r_fs))
+	var r_fixed := true
+	for hd in range(1, 5):
+		for endless in [false, true]:
+			r_fixed = r_fixed and absf(rest.call(hd, 4, endless) - Planner.REST_SECONDS) < 0.0001 and absf(rest.call(mini(hd, 2), 2, endless) - Planner.REST_SECONDS) < 0.0001
+	var r_min := INF
+	for mx in [2, 4, 6]:
+		for hd in range(1, mx + 1):
+			for hp in range(1, mx + 1):
+				r_min = minf(r_min, Planner.rest_seconds(_state({"shells": [], "hp_player": hp, "hp_dealer": hd, "max_hp": mx,
+					"final_showdown": mx == 6, "result": "round_over"})))
+	_check("planner: rest of the batch - batch 1-2 and DoN fixed, never shorter than the opening after a certain win",
+		r_fixed and r_min > Planner.NEXT_ROUND_WIN_SECONDS, "min %.1f s, batch 2 / DoN %.1f / %.1f s" % [r_min, rest.call(3, 4), rest.call(3, 4, true)])
+	# The dealer's HP counts in sawed lives (paired variants of round ends): a saw
+	# doubles a live, and in the final showdown the dealer is beaten at 2 HP (his
+	# wire), so one on 6 HP needs as many sawed lives as one on 5. At 1 HP the
+	# step from 5 to 6 HP costs 0.04 of the batches, from 4 to 5 0.22, from 3 to 4
+	# 0.06 (v0.6.5's linear curve: 0.19 / 0.16 / 0.08).
+	var fs1 := func(hd: int) -> float:
+		return logit.call(pl_b.batch_win_chance(_state({"shells": [], "hp_player": 1, "hp_dealer": hd, "max_hp": 6,
+			"final_showdown": true, "wire_player": true, "result": "round_over"})))
+	var step_34: float = fs1.call(3) - fs1.call(4)
+	var step_45: float = fs1.call(4) - fs1.call(5)
+	var step_56: float = fs1.call(5) - fs1.call(6)
+	_check("planner: final showdown - the dealer's HP counts in sawed lives (4 -> 5 HP more than 3 -> 4, far more than 5 -> 6)",
+		step_45 > 1.5 * step_34 and step_45 > 3.0 * step_56 and step_56 > 0.0 and step_34 > 0.0, "%.2f / %.2f / %.2f" % [step_34, step_45, step_56])
+	# The final showdown's own curve counts the player's HP, his items and his
+	# beers too (a beer about 0.85 HP on top of its item value; the dealer's beers
+	# only count against us through his item value).
+	var fsz := func(hp: int, items: Array, items_d: Array) -> float:
+		return logit.call(pl_b.batch_win_chance(_state({"shells": [], "hp_player": hp, "hp_dealer": 4, "max_hp": 6, "final_showdown": true,
+			"items_player": items, "items_dealer": items_d, "result": "round_over"})))
+	var fs_hp: float = fsz.call(4, [], []) - fsz.call(3, [], [])
+	var fs_item: float = fsz.call(3, [GM.ITEM_HANDCUFFS], []) - fsz.call(3, [], [])
+	var fs_beer: float = fsz.call(3, [GM.ITEM_BEER], []) - fsz.call(3, [], [])
+	var fs_beer_d: float = fsz.call(3, [], [GM.ITEM_BEER]) - fsz.call(3, [], [])
+	_check("planner: final showdown - HP, items and beers count, the dealer's beers not as ours",
+		fs_hp > 1.0 and fs_item > 0.8 and fs_beer > 0.9 and fs_beer < 1.6 and fs_beer_d < 0.0,
+		"HP %.3f, cuffs %.3f, beer %.3f, dealer beer %.3f" % [fs_hp, fs_item, fs_beer, fs_beer_d])
+	# Batch 1-2 keep v0.6.5's curve: every dealer HP counts the same there (the
+	# dealer dies at 0 HP, not at his wire; at 1 HP 2 -> 3 costs 0.08 of the
+	# batches, 3 -> 4 0.06 - a table changed nothing that mattered in play).
+	var b2_1 := func(hd: int) -> float:
+		return logit.call(pl_b.batch_win_chance(_state({"shells": [], "hp_player": 1, "hp_dealer": hd, "max_hp": 4, "result": "round_over"})))
+	var b2_23: float = b2_1.call(2) - b2_1.call(3)
+	var b2_34: float = b2_1.call(3) - b2_1.call(4)
+	_check("planner: batch 1-2 - v0.6.5's curve, every dealer HP counts the same (2 -> 3 and 3 -> 4 HP)",
+		b2_23 > 0.5 and absf(b2_23 - b2_34) < 0.0001, "%.4f / %.4f" % [b2_23, b2_34])
+	# Double or Nothing keeps the v0.6.5 curve: the dealer's HP linear, one slope
+	# for item_score() (the dealer's items count -0.6 times their value).
+	var don_z := func(hd: int, items: Array, items_d: Array) -> float:
+		return logit.call(pl_b.batch_win_chance(_state({"shells": [], "hp_player": 2, "hp_dealer": hd, "endless": true,
+			"items_player": items, "items_dealer": items_d, "result": "round_over"})))
+	var don_hd := [don_z.call(2, [], []), don_z.call(3, [], []), don_z.call(4, [], [])]
+	var don_saw: float = don_z.call(3, [GM.ITEM_HANDSAW], []) - don_hd[1]
+	var don_saw_d: float = don_hd[1] - don_z.call(3, [], [GM.ITEM_HANDSAW])
+	_check("planner: Double or Nothing - dealer HP linear, one item slope",
+		absf((don_hd[0] - don_hd[1]) - (don_hd[1] - don_hd[2])) < 0.0001 and don_hd[0] - don_hd[1] > 0.5 and absf(don_saw_d - 0.6 * don_saw) < 0.0001 and don_saw > 0.0,
+		"%s, saw %.3f / dealer saw %.3f" % [str(don_hd), don_saw, don_saw_d])
+
+	# Final showdown at 1 HP against a dealer on 6 HP (a 1-HP copy of a real
+	# v0.6.5 decision): the live at the dealer brings him to 5 HP but hands him
+	# the turn on the next live (50 % death). A dealer on 5 HP needs as many sawed
+	# lives as one on 6, so v0.6.5's shot (the curve linear in his HP) only lost
+	# batches: 0.625 -> 0.725 lost in 40 paired rollouts. Now the safe line.
+	var gs := _state({"shells": ["live", "live", "blank"], "hp_player": 1, "hp_dealer": 6, "max_hp": 6, "final_showdown": true, "wire_player": true,
+		"items_player": ["magnifying glass", "magnifying glass", "magnifying glass", "beer", "cigarettes", "magnifying glass", "magnifying glass"],
+		"items_dealer": ["cigarettes", "handsaw"]})
+	var g_pl = Planner.new()
+	g_pl.next_round_items = 4
+	var g_r: Dictionary = g_pl.best_action(gs)
+	var g_sv = Planner.new()
+	g_sv.objective = "survival"
+	g_sv.next_round_items = 4
+	var g_surv := -1.0
+	for alt in g_sv.best_action(gs)["alternatives"]:
+		if alt["action"] == g_r["action"]:
+			g_surv = alt["value"]
+	_check("planner: final showdown 1 HP v 6 - no 50 % death to bring the dealer to 5 HP", g_surv > 0.999,
+		"%s: survival %.3f | %s" % [_act_text(g_r["action"]), g_surv, _alts(g_r)])
 
 	# The deaths it would have prevented (simulator, v0.6.3). In each case a line
 	# without any death risk ends the round with the dealer on 1 HP; the bot took

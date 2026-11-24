@@ -40,14 +40,18 @@ extends SceneTree
 ##                                    for sure, plays the rest of the batch
 ##                                    <continuations> times (own random numbers) and
 ##                                    prints one line "CALIB {...}" (item score, HP,
-##                                    state, batches won); lower = 1 adds the same
-##                                    round end with less player HP (the low HP round
-##                                    ends that decisions compare, rare in play); at
-##                                    the end the logistic fit of P(batch won),
-##                                    logit = a + b * item score + c * player HP
-##                                    + d * dealer HP + e * player beers
-##                                    (planner.batch_win_chance), and its
-##                                    calibration by item score, HP and beers
+##                                    state, batches won, per continuation its game
+##                                    seconds "secs" and rounds started "nrs");
+##                                    lower = 1 adds the same round end with less
+##                                    player HP (the low HP round ends that decisions
+##                                    compare, rare in play); at the end the logistic
+##                                    fit of P(batch won) in the form of
+##                                    planner.ROUND_END_FIT (printed as its
+##                                    entries, see _calib_x), its calibration by
+##                                    item score, HP, dealer HP and beers, and
+##                                    (normal game) the rest of the batch per batch
+##                                    and dealer HP (the final showdown's printed
+##                                    as planner.REST_FS, see _rest_summary)
 ##   cvar <attempts> <seed> [continuations]
 ##                                    causal round end variants (normal game,
 ##                                    batches 2 and 3): at every round end of the
@@ -57,20 +61,23 @@ extends SceneTree
 ##                                    2) / 3 HP (final showdown), each below the end's
 ##                                    own HP and each also with one player or dealer
 ##                                    item less and with the dealer 1 HP lower /
-##                                    higher; every one plays the rest of the batch
-##                                    <continuations> times (default 12) with the
-##                                    same random numbers, so the differences between
-##                                    them are the effect of the change itself.
-##                                    Prints CALIB lines (with "var", "base" and the
-##                                    wins per continuation in "bits"), so calibfit
-##                                    pools them with calib runs
-##   calibfit <dir> [<dir2>]          the same fit per mode over the CALIB lines of
-##                                    all *.txt files in <dir> (pooled runs; the
-##                                    planner's ROUND_END_FIT comes from this); with
-##                                    <dir2> (games of the current version) its rows
-##                                    get an intercept of their own, and the fit is
-##                                    printed on their level, with its calibration
-##                                    over their rows
+##                                    higher, and the end as played (base "nat")
+##                                    with the dealer 1 HP lower / higher; every one
+##                                    plays the rest of the batch <continuations>
+##                                    times (default 12) with the same random numbers,
+##                                    so the differences between them are the effect
+##                                    of the change itself. Prints CALIB lines (with
+##                                    "var", "base", the wins per continuation in
+##                                    "bits" and their times in "secs" / "nrs"), so
+##                                    calibfit pools them with calib runs
+##   calibfit <dir> [<dir2>]          the same fit and rest times per mode over the
+##                                    CALIB lines of all *.txt files in <dir> (pooled
+##                                    runs; the planner's ROUND_END_FIT and REST_FS
+##                                    come from this); with <dir2> (games of the
+##                                    current version) its rows get an intercept of
+##                                    their own, and the fit is printed on their
+##                                    level, with its calibration and rest times over
+##                                    their rows
 ##   check <attempts> <seed> <json>   planner defaults vs the given overrides
 ##                                    (e.g. {"weights.next_handout":1.0}) on batches 2+3
 ##
@@ -110,6 +117,13 @@ const ITEM_MAX := {"handsaw": 8, "magnifying glass": 8, "beer": 8, "cigarettes":
 const ITEM_MAX_DON := {"handsaw": 3, "magnifying glass": 3, "beer": 2, "cigarettes": 1, "handcuffs": 1,
 	"expired medicine": 1, "burner phone": 1, "adrenaline": 2, "inverter": 8}
 const MAX_ROUNDS := 30   # safety stop for one batch attempt
+## Round change in game seconds per batch of the normal game (the simulator plays
+## none, its "seconds" are the actions only): from the last shell of a round to
+## the first decision of the next one, minus the 2 s after a shot that the shot's
+## SHOT_SECONDS already hold; medians of the 73 round changes in
+## testdata/playtests (no handout 13 s, 2 items 23.5 s, 4 items 29 s). Used for
+## the rest of the batch (calibfit, planner REST_FS).
+const ROUND_CHANGE_SECONDS := [13.0, 23.5, 29.0]
 
 # Parameters the tuner may change: [planner field, key or "" for a weight].
 const TUNABLE := [
@@ -530,6 +544,8 @@ func _calib_one(b: int, policy: String, overrides: Dictionary, batch: Dictionary
 	var item_s: float = ev.item_score(s)
 	var saved: int = rng.state
 	var wins := 0
+	var secs: Array = []
+	var nrs: Array = []
 	_calib_depth += 1
 	for k in range(_calib_k):
 		rng.seed = hash([_calib_tag, round_i, k])
@@ -537,11 +553,13 @@ func _calib_one(b: int, policy: String, overrides: Dictionary, batch: Dictionary
 			s["items_player"].duplicate(), s["items_dealer"].duplicate(), s["wire_player"], s["wire_dealer"])
 		if r["won"]:
 			wins += 1
+		secs.append(snappedf(r["seconds"], 0.1))
+		nrs.append(r["nr"])
 	_calib_depth -= 1
 	rng.state = saved
 	var row := {"m": "don" if _don else "normal", "v": variant, "b": b, "r": round_i, "mx": batch["hp"], "hp": s["hp_player"], "hd": s["hp_dealer"],
 		"is": item_s, "ip": s["items_player"].duplicate(), "id": s["items_dealer"].duplicate(), "wp": s["wire_player"], "wd": s["wire_dealer"],
-		"nx": batch["rounds"][mini(round_i + 1, 4)], "w": wins, "k": _calib_k}
+		"nx": batch["rounds"][mini(round_i + 1, 4)], "w": wins, "k": _calib_k, "secs": secs, "nrs": nrs}
 	_calib_rows.append(row)
 	print("CALIB " + JSON.stringify(row))
 
@@ -575,23 +593,37 @@ func _calib_summary() -> void:
 			continue
 		# a level term only if the mode has rows from both dirs
 		_calib_level = rows.any(func(row): return row.get("lv", 0.0) > 0.0) and rows.any(func(row): return row.get("lv", 0.0) == 0.0)
-		var xs: Array = []
 		var ws: Array = []
 		var ns: Array = []
 		var lost := 0.0
 		for row in rows:
-			xs.append(_calib_x(row))
 			ws.append(float(row["w"]))
 			ns.append(float(row["k"]))
 			lost += row["k"] - row["w"]
-		var fit := _fit_logistic(xs, ws, ns)
-		if fit.is_empty():
-			print("  %s: %d round ends, %d batches lost: no fit (too few losses)" % [mode, xs.size(), lost])
+		# "lin": the curve of Double or Nothing and of batch 1-2; "tab" (normal
+		# game): one fit over all stages, its final showdown part is the planner's.
+		var fits := {}
+		for form in (["lin", "tab"] if mode == "normal" else ["lin"]):
+			var xs: Array = []
+			for row in rows:
+				xs.append(_calib_x(row, form))
+			var fit := _fit_logistic(xs, ws, ns)
+			if not fit.is_empty():
+				fits[form] = fit
+		if fits.size() < (2 if mode == "normal" else 1):
+			print("  %s: %d round ends, %d batches lost: no fit (too few losses)" % [mode, rows.size(), lost])
 			continue
-		var a: float = fit[0] + (fit[5] if _calib_level else 0.0)
-		print("  %s: %d round ends, %d batches lost of %d, fit [a, b, c, d, e] = [%.4f, %.5f, %.4f, %.4f, %.4f]%s" % [
-			mode, xs.size(), lost, ns.reduce(func(acc, n): return acc + n, 0.0), a, fit[1], fit[2], fit[3], fit[4],
-			(" (level of the second dir, %+.4f over the first)" % fit[5]) if _calib_level else ""])
+		var lin: Array = fits["lin"]
+		print("  %s: %d round ends, %d batches lost of %d%s, fit (ROUND_END_FIT):" % [
+			mode, rows.size(), lost, ns.reduce(func(acc, n): return acc + n, 0.0),
+			(" (level of the second dir, %+.4f over the first)" % lin[lin.size() - 1]) if _calib_level else ""])
+		print("    \"%s\": %s," % [mode, _calib_fit_text("lin", lin)])
+		if mode == "normal":
+			print("    \"final_showdown\": %s,   (final showdown part of the table fit over all stages)" % _calib_fit_text("tab", fits["tab"]))
+		# the planner's curve for a row: the table fit in the final showdown
+		var pred := func(row: Dictionary) -> float:
+			var f: String = "tab" if mode == "normal" and int(row["b"]) == 2 else "lin"
+			return _calib_p(fits[f], _calib_x(row, f))
 		# With a level term the table checks the printed curve: the rows of the
 		# second dir only (the first dir's rows sit on their own level).
 		var table: Array = rows.filter(func(row): return row.get("lv", 0.0) > 0.0) if _calib_level else rows
@@ -599,17 +631,82 @@ func _calib_summary() -> void:
 			print("    calibration over the %d round ends of the second dir:" % table.size())
 		var bins := [-1e9, 0.0, 20.0, 40.0, 60.0, 1e9]
 		for j in range(bins.size() - 1):
-			_calib_line(table, "items %4.0f..%-4.0f  " % [maxf(bins[j], -99.0), minf(bins[j + 1], 999.0)], fit, func(row): return row["is"] >= bins[j] and row["is"] < bins[j + 1])
+			_calib_line(table, "items %4.0f..%-4.0f  " % [maxf(bins[j], -99.0), minf(bins[j + 1], 999.0)], pred, func(row): return row["is"] >= bins[j] and row["is"] < bins[j + 1])
 		for hp in range(1, 7):
-			_calib_line(table, "player HP %d       " % hp, fit, func(row): return row["hp"] == hp)
-		for hd in range(2, 7):
-			_calib_line(table, "player 1 HP v %d   " % hd, fit, func(row): return row["hp"] == 1 and row["hd"] == hd)
+			_calib_line(table, "player HP %d       " % hp, pred, func(row): return row["hp"] == hp)
+		for fs in ([false, true] if mode == "normal" else [false]):
+			for hd in range(3 if fs else 2, 7 if fs else 5):
+				var label: String = ("final 1 HP v %d    " if fs else ("batch 2 1 HP v %d  " if mode == "normal" else "player 1 HP v %d   ")) % hd
+				_calib_line(table, label, pred,
+					func(row): return row["hp"] == 1 and row["hd"] == hd and (mode == "don" or (int(row["b"]) == 2) == fs))
 		for nb in range(3):
-			_calib_line(table, "%-18s" % ("1 HP, " + ["0 beers", "1 beer", "2+ beers"][nb]), fit,
+			_calib_line(table, "%-18s" % ("1 HP, " + ["0 beers", "1 beer", "2+ beers"][nb]), pred,
 				func(row): return row["hp"] == 1 and mini(row["ip"].count(GM.ITEM_BEER), 2) == nb)
+		if mode == "normal":
+			_rest_summary(table)
 
 
-func _calib_line(rows: Array, label: String, fit: Array, pick: Callable) -> void:
+## Rest of the batch from the round ends whose continuations carry their times
+## ("secs" / "nrs", normal game): per batch and dealer HP the mean game seconds
+## of the continuations, the actions plus ROUND_CHANGE_SECONDS per round
+## started. The table is taken at the player's natural HP - the round ends as
+## played and the cvar "nat" variants (the dealer 1 HP lower / higher) -, where
+## time decides between lines; below the lowest dealer HP measured the lowest
+## entry repeats. For comparison also per player HP. The planner uses the final
+## showdown's (REST_FS); batch 1-2 keep REST_SECONDS.
+func _rest_summary(rows: Array) -> void:
+	var nat := {}
+	var by_hp := {}
+	for row in rows:
+		if not row.has("secs") or row["secs"].is_empty():
+			continue
+		var b := int(row["b"])
+		var t := 0.0
+		for j in range(row["secs"].size()):
+			t += float(row["secs"][j]) + ROUND_CHANGE_SECONDS[b] * float(row["nrs"][j])
+		var n: int = row["secs"].size()
+		var kh := [b, int(row["hd"]), int(row["hp"])]
+		var ch: Array = by_hp.get(kh, [0.0, 0])
+		by_hp[kh] = [ch[0] + t, ch[1] + n]
+		if not row.get("v", false) or row.get("base", "") == "nat":
+			var k := [b, int(row["hd"])]
+			var c: Array = nat.get(k, [0.0, 0])
+			nat[k] = [c[0] + t, c[1] + n]
+	if nat.is_empty():
+		return
+	print("    rest of the batch in game s (round changes %s s), at the natural HP [by player HP 1..max]:" % str(ROUND_CHANGE_SECONDS))
+	var parts := PackedStringArray()
+	for b in range(3):
+		var mx: int = BATCHES[b]["hp"]
+		var table: Array = []
+		for hd in range(mx + 1):
+			var c: Array = nat.get([b, hd], [0.0, 0])
+			table.append(c[0] / c[1] if c[1] > 0 else -1.0)
+			if c[1] > 0:
+				var hps := PackedStringArray()
+				for hp in range(1, mx + 1):
+					var ch: Array = by_hp.get([b, hd, hp], [0.0, 0])
+					hps.append("%.0f" % (ch[0] / ch[1]) if ch[1] >= 24 else "-")
+				print("      batch %d, dealer %d HP: %6.1f s (%d runs) [%s]" % [b + 1, hd, table[hd], c[1], " ".join(hps)])
+		var first := -1.0
+		for hd in range(mx + 1):
+			if table[hd] >= 0.0:
+				first = table[hd]
+				break
+		if first < 0.0:
+			continue
+		var cells := PackedStringArray()
+		var prev := first
+		for hd in range(mx + 1):
+			if table[hd] < 0.0:
+				table[hd] = prev   # below the lowest measured: the lowest; gaps and above: the one before
+			prev = table[hd]
+			cells.append("%.1f" % table[hd])
+		parts.append(("REST_FS: [%s]" if b == 2 else ("batch %d: [%%s]" % (b + 1))) % ", ".join(cells))
+	print("    " + " | ".join(parts))
+
+
+func _calib_line(rows: Array, label: String, p_of: Callable, pick: Callable) -> void:
 	var n := 0.0
 	var w := 0.0
 	var pred := 0.0
@@ -617,23 +714,44 @@ func _calib_line(rows: Array, label: String, fit: Array, pick: Callable) -> void
 		if pick.call(row):
 			n += row["k"]
 			w += row["w"]
-			pred += row["k"] * _calib_p(fit, row)
+			pred += row["k"] * p_of.call(row)
 	if n > 0:
 		print("    %s | %6d runs | won %.4f | fit %.4f" % [label, n, w / n, pred / n])
 
 
-## Features of a round end for the batch win curve (planner.batch_win_chance):
-## [1, item score, player HP, dealer HP, player beers] (calibfit with a second
-## dir: and 1 for its rows, the level term).
-func _calib_x(row: Dictionary) -> Array:
-	var x := [1.0, float(row["is"]), float(row["hp"]), float(row["hd"]), float(row["ip"].count(GM.ITEM_BEER))]
+## Features of a round end for the batch win curve (planner.batch_win_chance).
+## "lin" (Double or Nothing, batch 1-2): [1, item score, player HP, dealer HP,
+## player beers]. "tab" (normal game, all stages in one fit; the planner uses its
+## final showdown part): [1 in batch 1-2, 1 in the final showdown, item score,
+## player HP, the dealer's HP as a table per stage (batch 1-2: 3 and 4+ HP
+## against 2; final showdown: 4, 5 and 6+ HP against 3), player beers]. calibfit
+## with a second dir: and 1 for its rows (the level term).
+func _calib_x(row: Dictionary, form: String) -> Array:
+	var beers := float(row["ip"].count(GM.ITEM_BEER))
+	var x: Array
+	if form == "lin":
+		x = [1.0, float(row["is"]), float(row["hp"]), float(row["hd"]), beers]
+	else:
+		var f := 1.0 if int(row["b"]) == 2 else 0.0
+		var hd: int = row["hd"]
+		x = [1.0 - f, f, float(row["is"]), float(row["hp"]), (1.0 - f) * float(hd == 3), (1.0 - f) * float(hd >= 4),
+			f * float(hd == 4), f * float(hd == 5), f * float(hd >= 6), beers]
 	if _calib_level:
 		x.append(float(row.get("lv", 0.0)))
 	return x
 
 
-func _calib_p(fit: Array, row: Dictionary) -> float:
-	var x := _calib_x(row)
+## A fit as the planner's ROUND_END_FIT entry (with a level term: on the level
+## of the second dir); for the "tab" form its final showdown part.
+func _calib_fit_text(form: String, fit: Array) -> String:
+	var lv: float = fit[fit.size() - 1] if _calib_level else 0.0
+	if form == "lin":
+		return "[%.4f, %.5f, %.4f, %.4f, %.4f]" % [fit[0] + lv, fit[1], fit[2], fit[3], fit[4]]
+	return '{"a": %.4f, "items": %.5f, "hp": %.4f, "dealer_hp": [0.0, 0.0, 0.0, 0.0, %.4f, %.4f, %.4f], "beer": %.4f}' % [
+		fit[1] + lv, fit[2], fit[3], fit[6], fit[7], fit[8], fit[9]]
+
+
+func _calib_p(fit: Array, x: Array) -> float:
 	var z := 0.0
 	for i in range(x.size()):
 		z += fit[i] * x[i]
@@ -655,31 +773,35 @@ func _cvar_run(attempts: int, seed: int, k: int) -> void:
 
 
 ## The variants of one round end (base copies at 1 HP and 2 / 3 HP below the
-## natural HP; one item type less on either side; the dealer 1 HP lower unless
-## that is a certain win or his wire, 1 HP higher up to his maximum), each
-## played _calib_k times with the continuation seeds of calib (hash of the round
-## end and k), so all of them see the same random numbers.
+## natural HP, each with one item type less on either side; the dealer 1 HP lower
+## unless that is a certain win or his wire, 1 HP higher up to his maximum, also
+## for the end as played), each played _calib_k times with the continuation
+## seeds of calib (hash of the round end and k), so all of them see the same
+## random numbers; per continuation its win, game seconds and rounds started.
 func _cvar_point(b: int, batch: Dictionary, round_i: int, next_items: int, s: Dictionary) -> void:
 	if Planner.certain_next_round_win(s):
 		return
+	# [name, state, with item variants]; "nat" is the round end as played (only
+	# the dealer HP variants: they give the time a dealer HP costs at full HP).
 	var bases: Array = []
 	if s["hp_player"] > 1:
 		var v1: Dictionary = GM.copy(s)
 		v1["hp_player"] = 1
 		if s["final_showdown"]:
 			v1["wire_player"] = true
-		bases.append(["hp1", v1])
+		bases.append(["hp1", v1, true])
 	var mid: int = 3 if s["final_showdown"] else 2
 	if s["hp_player"] > mid and not s["wire_player"]:
 		var v2: Dictionary = GM.copy(s)
 		v2["hp_player"] = mid
-		bases.append(["hpmid", v2])
+		bases.append(["hpmid", v2, true])
+	bases.append(["nat", GM.copy(s), false])
 	var ev = Planner.new()
 	ev.next_round_items = next_items
 	for bb in bases:
 		var base: Dictionary = bb[1]
 		var variants: Array = [["base", base]]
-		for side in ["player", "dealer"]:
+		for side in (["player", "dealer"] if bb[2] else []):
 			var seen := {}
 			for name in base["items_" + side]:
 				if seen.has(name):
@@ -702,20 +824,27 @@ func _cvar_point(b: int, batch: Dictionary, round_i: int, next_items: int, s: Di
 		for vv in variants:
 			var st: Dictionary = vv[1]
 			var bits := ""
+			var secs: Array = []
+			var nrs: Array = []
 			for kk in range(_calib_k):
 				rng.seed = hash([_calib_tag, round_i, kk])
 				var r := _play_rounds(b, "planner", {}, batch, round_i + 1, st["hp_player"], st["hp_dealer"],
 					st["items_player"].duplicate(), st["items_dealer"].duplicate(), st["wire_player"], st["wire_dealer"])
 				bits += "1" if r["won"] else "0"
-			results.append(bits)
+				secs.append(snappedf(r["seconds"], 0.1))
+				nrs.append(r["nr"])
+			results.append([bits, secs, nrs])
 		_calib_depth -= 1
 		rng.state = saved
 		for j in range(variants.size()):
 			var st: Dictionary = variants[j][1]
-			var row := {"m": "normal", "v": true, "b": b, "r": round_i, "mx": batch["hp"], "hp": st["hp_player"], "hp_nat": s["hp_player"],
+			var bits: String = results[j][0]
+			# "v": a variant of the round end, not the round end as played (only the
+			# base of "nat" is the natural one).
+			var row := {"m": "normal", "v": not (bb[0] == "nat" and j == 0), "b": b, "r": round_i, "mx": batch["hp"], "hp": st["hp_player"], "hp_nat": s["hp_player"],
 				"hd": st["hp_dealer"], "base": bb[0], "var": variants[j][0], "ip": st["items_player"].duplicate(), "id": st["items_dealer"].duplicate(),
 				"wp": st["wire_player"], "wd": st["wire_dealer"], "nx": batch["rounds"][mini(round_i + 1, 4)], "is": ev.item_score(st),
-				"w": results[j].count("1"), "k": _calib_k, "bits": results[j], "tag": [_calib_tag, round_i]}
+				"w": bits.count("1"), "k": _calib_k, "bits": bits, "secs": results[j][1], "nrs": results[j][2], "tag": [_calib_tag, round_i]}
 			print("CALIB " + JSON.stringify(row))
 
 
@@ -857,8 +986,9 @@ func _play_batch(b: int, policy: String, overrides: Dictionary, cfg := {}) -> Di
 ## Plays the batch from round round_i on (start of that round: handout, shells).
 func _play_rounds(b: int, policy: String, overrides: Dictionary, batch: Dictionary, round_i: int,
 		hp_p: int, hp_d: int, items_p: Array, items_d: Array, wire_p: bool, wire_d: bool) -> Dictionary:
-	var res := {"won": false, "damage": 0, "one_hp": 0, "lost": 0, "item_uses": 0, "seconds": 0.0, "rounds": []}
+	var res := {"won": false, "damage": 0, "one_hp": 0, "lost": 0, "item_uses": 0, "seconds": 0.0, "rounds": [], "nr": 0}
 	for n in range(MAX_ROUNDS):
+		res["nr"] += 1
 		var rcfg: Array = batch["rounds"][mini(round_i, 4)]
 		var no_saw: bool = round_i == 0 and batch["hp"] == 2
 		res["lost"] += _hand_out(items_p, rcfg[2], no_saw)
