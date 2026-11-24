@@ -13,6 +13,10 @@ Recorded game states for checking the dealer model and the AutoPlay logic agains
 
 ## Recordings
 
+### `2026-11-24_autoplay-v0.6.6_normal_x4_actions.jsonl` / `_states.jsonl`
+
+AutoPlay v0.6.6 (final showdown: the dealer's HP in sawed lives, rest of the batch by his HP), normal game at 4x, Steam closed: all 3 batches won without dying and without taking damage, ending, menu, 2.4 minutes. 18 planner decisions, median 1 ms, slowest 15 ms, no budget cut; 4 item uses (3 saws, 1 handcuffs). The final showdown took two rounds: the saw before the single live of round 0 (dealer 6 -> 4 HP), the saw again before the first live of round 1 (his wire cut), then he shot himself with a live on his own turn. All 18 decisions are v0.6.6's choice offline, and v0.6.5 would have played every one of them the same (v0.6.6 changes about 2 % of the final showdown's decisions). All 17 replayable decisions replay against the model.
+
 ### `2026-11-22_autoplay-v0.6.5_don-target60000_x4_actions.jsonl` / `_states.jsonl`
 
 AutoPlay v0.6.5 (beers in the round end curve) at 4x with `--autoplay-don-target=60000`, Steam closed: cycle 1 won at 41779 (double), cycle 2 won at 83558 (money taken), ending, menu, 4.4 minutes. 34 planner decisions, median 8 ms, slowest 0.74 s; one decision hit a root move's share of the node budget (adrenaline on both sides, 7 / 6 items, 5 shells; the chosen shot won the batch, value 999.8). 15 item uses, no magnifier / phone. All 33 replayable decisions replay against the model.
