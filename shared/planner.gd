@@ -50,14 +50,18 @@ extends RefCounted
 ##   the dealer on 1 HP (2 HP if the player holds a saw) is a won batch: blanks
 ##   at himself, the first live at the dealer, before the dealer ever acts.
 ##   P = 1, minus the time of the next round's opening.
-## - any other round end: a logistic curve over the player's HP, the dealer's HP
-##   (final showdown: as a table - a saw doubles a live and he is beaten at 2 HP,
-##   so the steps are uneven), item_score() (items on both sides, next handout)
-##   and the player's beers, fitted with tests/simulate.gd calib / cvar (the rest
-##   of the batch played from many round ends and from paired variants of them,
-##   see ROUND_END_FIT), minus the time the rest of the batch takes
-##   (rest_seconds(): in the final showdown by the dealer's HP, measured the same
-##   way, REST_FS; else a fixed REST_SECONDS).
+## - any other round end: a logistic curve, fitted with tests/simulate.gd calib /
+##   cvar (the rest of the batch played from many round ends and from paired
+##   variants of them, see ROUND_END_FIT), minus the time the rest of the batch
+##   takes (rest_seconds(): in batch 2 and the final showdown by the dealer's HP,
+##   measured the same way, REST_B2 / REST_FS; else a fixed REST_SECONDS).
+##   Batch 2: the player's HP, the dealer's HP as a table (a saw doubles a live,
+##   so the steps are uneven) and the items of both sides by type with the next
+##   handout (item_logit()). Final showdown: the player's HP, the dealer's HP as
+##   a table (there he is beaten at 2 HP, his wire), item_score() (items on both
+##   sides, next handout) and the player's beers. Batch 1 (no items) and Double
+##   or Nothing: the player's and the dealer's HP, item_score() and the player's
+##   beers.
 ##
 ## Dominated move: expired medicine on the last shell, own or stolen with
 ## adrenaline (if the slots are not short). Its effect only reaches the next
@@ -69,14 +73,17 @@ extends RefCounted
 ## safe lines the faster one wins, e.g. the saw before a live shot that wins the
 ## batch anyway, and no-op items (cigarettes at full HP) are left alone.
 ##
-## Items (item_score()): each further copy of the same item counts less
-## (item_decay). The next handout is part of the score: every item that will
-## fit is worth what an average draw from the current pool is worth (uniform
-## over item types below their maximum, ItemManager.GrabItem). So free slots
-## have value: to make room the search may use up its least valuable item (in
-## the normal game rarely a beer, which counts for about an HP there, see
-## ROUND_END_FIT), and in Double or Nothing holding a type at its maximum
-## (taking it out of the pool) is rewarded.
+## Items: in batch 2 every item type has a value of its own, on both sides
+## (item_logit(), ROUND_END_FIT): what one item more or less does to the batch
+## outcome, measured with paired variants of round ends. Elsewhere they count
+## through item_score(): each further copy of the same item counts less
+## (item_decay), the dealer's against us. In both the next handout counts: every
+## item that will fit is worth what one more item drawn from the current pool
+## adds (uniform over item types below their maximum, ItemManager.GrabItem). So
+## free slots have value: to make room the search may use up its least valuable
+## item (in the normal game rarely a beer, which counts for about an HP or more
+## there), and in Double or Nothing holding a type at its maximum (taking it out
+## of the pool) is rewarded.
 
 const GM = preload("game_model.gd")
 const DM = preload("dealer_model.gd")
@@ -130,88 +137,104 @@ const SHOT_SECONDS := 10.5          # any shot, player or dealer
 ## a certain win in the next one.
 const NEXT_ROUND_WIN_SECONDS := 50.0
 ## Game seconds from any other round end to the end of the batch (round change
-## and at least one more round, v0.6.4) in Double or Nothing and batch 1-2 of
-## the normal game; keeps a certain win ahead of a round end that is almost one.
-## The final showdown has measured times by the dealer's HP (REST_FS).
+## and at least one more round, v0.6.4) in Double or Nothing and batch 1 of the
+## normal game; keeps a certain win ahead of a round end that is almost one.
+## Batch 2 and the final showdown have measured times by the dealer's HP
+## (REST_B2 / REST_FS).
 const REST_SECONDS := 90.0
 ## P(batch won) at a round end that is not a certain win, a logistic curve.
-## Double or Nothing ("don") and batch 1-2 of the normal game ("normal"):
-## logit = a + b * item_score() + c * player HP + d * dealer HP + e * beers in
-## the player's items, [a, b, c, d, e]. Final showdown (v0.6.6): logit = a +
-## items * item_score() + hp * player HP + dealer_hp[dealer HP] + beer * beers,
+## Double or Nothing ("don") and batch 1 ("normal"; 2 HP, no items): logit = a +
+## b * item_score() + c * player HP + d * dealer HP + e * beers in the player's
+## items, [a, b, c, d, e] (v0.6.5, 22.11.2026: calib only, 3902 DoN / 10784
+## normal round ends, 261 / 2545 batches lost; seeds 1001-1016, 1101-1115,
+## 1201-1208, 3201-3220 / 2001-2016, 2101-2116, 4101-4112, played by v0.6.4 and
+## its development version). Double or Nothing: b, c, d, e from both data sets,
+## a on the level of the v0.6.4 games (a joint fit with an extra intercept for
+## them: +0.49); the games of v0.6.5 lie on the same level (paired difference
+## +0.00, 95 % interval -0.15 to +0.16). There the beer term is worth about
+## 0.5 HP (a first beer with its item value 0.75 HP); taking one beer away at
+## 1-2 HP costs 1.1 % of the batches, as the curve says.
+## Final showdown ("final_showdown", v0.6.6, 24.11.2026): logit = a + items *
+## item_score() + hp * player HP + dealer_hp[dealer HP] + beer * beers;
 ## dealer_hp a table (index = his HP, the last entry counts for any higher HP;
 ## 3 HP and below are 0): a saw doubles a live, and in the final showdown he is
 ## beaten at 2 HP (his wire), so his HP counts in sawed lives - a dealer on 6 HP
-## needs as many sawed lives as one on 5.
-## Fitted with tests/simulate.gd calib / cvar / calibfit (logistic regression
-## over the outcome of the rest of the batch) on two kinds of rows:
+## needs as many sawed lives as one on 5. The final showdown part of one fit
+## over the normal game (per stage an intercept and the dealer's HP as a table,
+## common slopes for item_score(), HP and beers) on 14873 calib round ends
+## (games of v0.6.5, v0.6.4 and its development version; seeds 2001-2016,
+## 2101-2116, 4101-4112) and 49470 cvar rows (games of v0.6.5, seeds
+## 9601-9628). At 1 HP: 5 -> 6 dealer HP costs 0.04 of the batches (v0.6.5's
+## linear curve 0.19, this one 0.05), 4 -> 5 0.22 (0.16 / 0.23), so the bot no
+## longer risks the round to bring him below 6 HP.
+## Batch 2 ("batch2", v0.6.7): logit = a + hp * player HP + dealer_hp[dealer
+## HP] + item_logit() of both sides' items (the player's with the values
+## "player", the dealer's with "dealer"); dealer_hp a table (3 and 4 HP against
+## 2). Item values in logit units: beer per beer; cigarettes [one that can still
+## heal HP that is missing, one that cannot]; handcuffs and saw for the first
+## copy, each further one ITEM_COPY_DECAY times the one before; magnifying glass
+## (the player's 0: the search never uses it but to free a slot, and its slot
+## counts through the next handout).
+## Fitted with tests/simulate.gd calibfit on two kinds of rows:
 ## - calib: every round end of the planner's games that is not a certain win,
-##   played on 8 times and (all seeds but 1001-1016 / 2001-2016) the same end
-##   with less player HP (the low HP ends that risky decisions compare are rare
-##   in play);
-## - cvar (normal game): the same end with the player on 1 HP and on 2 HP
-##   (batch 2) / 3 HP (final showdown), each also with one player or dealer item
-##   less and with the dealer 1 HP lower / higher, played on 12 times with the
-##   same random numbers. Their differences are the effect of the change itself
-##   - what the search compares - while the calib rows mix it with how the
-##   games got there.
-## "don" and "normal" (v0.6.5, 22.11.2026): calib only, 3902 DoN / 10784 normal
-## round ends, 261 / 2545 batches lost; seeds 1001-1016, 1101-1115, 1201-1208,
-## 3201-3220 / 2001-2016, 2101-2116, 4101-4112 (3201-3220 / 4101-4112 played by
-## v0.6.4, the others by its development version). Double or Nothing: b, c, d,
-## e from both data sets, a on the level of the v0.6.4 games (a joint fit with
-## an extra intercept for them: +0.49); the games of v0.6.5 lie on the same
-## level (paired difference +0.00, 95 % interval -0.15 to +0.16).
-## "final_showdown" (24.11.2026): the final showdown part of one fit over the
-## normal game (per stage an intercept and the dealer's HP as a table - batch 2:
-## 3 and 4 HP against 2 -, common slopes for item_score(), HP and beers) on
-## 14873 calib round ends (games of v0.6.5, v0.6.4 and its development version;
-## seeds 2001-2016, 2101-2116, 4101-4112) and 49470 cvar rows (games of v0.6.5,
-## seeds 9601-9628); 49365 batches lost. Against the linear curve, held out one
-## seed at a time: calib log-likelihood +44, and the paired differences fit far
-## better (sum of z^2 over 40 kinds of variant 4583 -> 801). At 1 HP: 5 -> 6
-## dealer HP costs 0.04 of the batches (the linear curve 0.19, this one 0.05),
-## 4 -> 5 0.22 (0.16 / 0.23), 3 -> 4 0.06 (0.08 / 0.07), so the bot no longer
-## risks the round to bring him below 6 HP (rollouts from 1-HP copies of real
-## decisions: -0.47 +- 0.12 deaths per 1000 such decisions). The same form
-## fitted on fresh games of v0.6.5 alone (calib seeds 5101-5108, cvar 5201-5212
-## with the dealer HP variants of the round ends as played; 15697 rows) gives
-## nearly the same table (-0.82 / -2.18 / -2.35), and on their calib rows this
-## curve expects the final showdown losses 1.03x (the linear curve 1.09x; at
-## 1 HP against 5 / 6 HP 1.06x / 1.08x, the linear one 1.29x / 0.77x).
-## In batch 1-2 the table (batch 2: steps 1.05 / 0.70 instead of 1.09 / 1.09)
-## changed nothing in play that mattered (paired rollouts: +0.01 +- 0.02 deaths
-## per 1000 batch-2 batches, 0.4 s longer), so "normal" stays v0.6.5's curve.
-## The beer term keeps the curve right when the play changes how many beers it
-## keeps (v0.6.4 kept fewer beers than its development version and lost the
-## final showdown at 1 HP 1.4x as often as its curve without beers said). It is
-## worth about 0.9 HP in batch 1-2, 0.85 HP in the final showdown and 0.5 HP in
-## Double or Nothing (a first beer with its item value: 1.1 / 1.0 / 0.75 HP;
-## fitted on round ends with up to 3 beers, above that an extrapolation).
-## Taking one beer away at 1-2 HP in Double or Nothing costs 1.1 % of the
-## batches, as the curve says.
-## Player on 1 HP, 30 item points, no beer: final showdown 94 / 88 / 64 / 57 % of
-## the batches won against a dealer on 3 / 4 / 5 / 6 HP (with a beer 98 / 96 /
-## 84 / 79 %); batch 2 98 % against a dealer on 2 HP; Double or Nothing (dealer
-## on 2-4 HP) 99.1 % against 2 HP, 92.7 % against 4. 10 item points are worth
-## about 0.5 HP in the normal game and 0.6 HP in Double or Nothing.
-## Known misfits (cvar, 23.11.2026):
-## - In batch 2 the player's items count about twice as much as the curve says
-##   (one item, not a magnifier, less at 1 HP: 0.079 of the batches, the curve
-##   0.040). Item slopes per stage fit that, but then the bot keeps its saws in
-##   batch 2 (35 % of its 1-2 HP round ends hold one, v0.6.5 0.6 %), and there the
-##   curve's item value does not hold (those round ends lose 2.3x as often as it
-##   says): +0.17 +- 0.12 deaths per 1000 batches, 4 s longer. What an item is
-##   worth depends on its type and on how the play uses it.
-## - In batch 2 the dealer's HP steps are uneven too (at 1 HP 2 -> 3 costs 0.08
-##   of the batches, the curve 0.04; 3 -> 4 0.06 / 0.08).
-## - The dealer's items count about 0.4x as much as the player's: his magnifier
-##   and saw more than their item value, his handcuffs hardly at all.
+##   played on 8 times, and (most seeds) the same end with less player HP;
+## - cvar: the same end with the player on 1 HP and on 2 HP (batch 2) / 3 HP
+##   (final showdown), each also with one player or dealer item less and one
+##   more of every type that still fits, and with the dealer 1 HP lower /
+##   higher, played on 12 times with the same random numbers.
+## The slopes come only from the differences within a round end (every round
+## end gets an intercept of its own, profiled out; its rows share the random
+## numbers) - what the search compares. A joint fit over the rows mixes in how
+## the games got to a state (a joint per-type fit made the player's magnifier,
+## worthless in the paired variants, worth something negative). Then the
+## intercept and HP slope on the round ends of the curve's own games (the fixed
+## point: the play changes which states it reaches and how it uses its items),
+## the other terms as fitted.
+## Data (24.11.2026): calib round ends of v0.6.5, v0.6.4 and its development
+## version (seeds 2001-2016, 2101-2116, 4101-4112, 5101-5108, 4301-4308) and of
+## this curve's first version (4401-4408), cvar rows of v0.6.5 (seeds
+## 9601-9628, 5201-5212), of v0.6.6 with the "more" variants (9801-9828) and of
+## the first version (9831-9846); in batch 2 and the final showdown together
+## 23059 calib and 157192 cvar rows, 121023 batches lost (calibfit fits both
+## stages; the final showdown's per-type part is not used, see below).
+## The first version (one decay 0.45, the handout linear in the draws) held on
+## its own games in batch 2 (paired differences sum of z^2 100 over 42 kinds,
+## v0.6.6's curve 598), but they showed that a second pair of handcuffs is worth
+## almost nothing (adding one: 0.002 of the batches, it said 0.004; in the final
+## showdown one of two pairs less: 0.002, it said 0.025), hence the steep decay
+## and the handout as the exact expectation of the draws (each type's count
+## binomial); its own games lie +0.10 above the older ones in batch 2.
+## Against v0.6.6's curve, held out one seed at a time (both stages, levels over
+## all rows): calib log-likelihood +701, cvar +14566, sum of z^2 of the paired
+## differences over 90 kinds 6444 -> 263.
+## Batch 2: the first pair of handcuffs counts 4.8 (3.5 HP: with the shells
+## known, skipping a dealer turn is strong), a beer 1.8 (1.3 HP), a cigarette that
+## can still heal 1.5 (1.1 HP), a saw 0.9 (0.7 HP); the dealer's saw -1.1, his
+## cigarettes -0.6, handcuffs and magnifier -0.4, his beer +0.1 (he racks shells
+## he does not know). One own item (not a magnifier) less at 1 HP costs 0.079 of
+## the batches (v0.6.5's curve 0.040, this one 0.076); one dealer magnifier more
+## 0.012 (0.001 / 0.014), his handcuffs 0.008 (0.029 / 0.008).
+## Not used in the final showdown: the same per-type form there (fixed point on
+## its own games: calib O/E 0.98, paired differences sum of z^2 39 over 42
+## kinds, v0.6.6's curve 126; rollouts from 1-HP copies of real decisions -0.21
+## +- 0.07 deaths per 1000 such decisions) undervalues round ends at 1 HP against
+## a dealer on 5-6 HP with few useful items (in the test case about 0.7 logit
+## too low: the logit-additive item values carry too much of the level) and
+## takes the 50 % death of the 1-HP v 6 test case to keep a beer (800 paired
+## rollouts: 0.415 against 0.521 for the safe line).
+## Known misfit (batch 2): at 1 HP the first pair of handcuffs counts a little
+## too much when taken away (paired: 0.095 of the batches, the curve 0.111).
 const ROUND_END_FIT := {
 	"don": [2.7779, 0.08713, 1.4953, -1.0852, 0.7749],
 	"normal": [3.4242, 0.05730, 1.1884, -1.0929, 1.0457],
+	"batch2": {"a": -0.5110, "hp": 1.3658, "dealer_hp": [0.0, 0.0, 0.0, -1.6875, -2.6765],
+		"player": {"beer": 1.8283, "cigarettes": [1.4940, 1.1708], "handcuffs": 4.8020, "handsaw": 0.9280, "magnifying glass": 0.0000},
+		"dealer": {"beer": 0.1075, "cigarettes": [-0.5974, -0.6189], "handcuffs": -0.4435, "handsaw": -1.1187, "magnifying glass": -0.3603}},
 	"final_showdown": {"a": -0.2527, "items": 0.06038, "hp": 1.2720, "dealer_hp": [0.0, 0.0, 0.0, 0.0, -0.8251, -2.2394, -2.5524], "beer": 1.0653},
 }
+## Further copies of handcuffs and saws in ROUND_END_FIT "batch2" (item_logit()):
+## each counts this times the one before.
+const ITEM_COPY_DECAY := 0.1
 ## Game seconds from a round end of the final showdown that is not a certain
 ## win to the end of the batch, by the dealer's HP (index = his HP; 3 HP and
 ## below the 3-HP value; rest_seconds()). Measured with tests/simulate.gd calib
@@ -228,13 +251,18 @@ const ROUND_END_FIT := {
 ## curve, whose 5 -> 6 step is cheap, let the bot leave the dealer on 6 at full
 ## HP (paired rollouts: final showdown 4.4 s longer); with these times it is
 ## 3.0 s shorter than v0.6.5 at the same deaths.
-## Batch 2 measures 68 / 120 / 159 s against a dealer on 2 / 3 / 4 HP, but there
-## the times made the bot trade safety for speed at a loss (paired rollouts:
-## +0.06 +- 0.02 deaths per 1000 batch-2 batches for 0.7 s, while at
-## weights.time one death in 1000 batches is worth 100 s): the batch 2 curve is
-## not exact enough for such fine trades (its misfits above), so batch 1-2 keep
-## REST_SECONDS.
 const REST_FS := [76.4, 76.4, 76.4, 76.4, 104.5, 174.2, 210.0]
+## The same for batch 2 (v0.6.7; index = the dealer's HP, 2 HP and below the
+## 2-HP value), measured on the games of the batch 2 curve's first version
+## (calib seeds 4401-4408, cvar 9831-9846; v0.6.5's games: 68 / 120 / 159 s).
+## With v0.6.5's curve these times made the bot trade safety for speed at a loss
+## (+0.06 +- 0.02 deaths per 1000 batch-2 batches for 0.7 s; at weights.time one
+## death in 1000 batches is worth 100 s): that curve undervalued the items the
+## bot kept. With item values by type the trade pays: keeping its handcuffs for
+## later cost the first version 1.8 s per batch with the fixed REST_SECONDS
+## (the dealer left on more HP), with these times it is 1.2 s faster than v0.6.6
+## at the same deaths gain (paired rollouts, 1600 batches).
+const REST_B2 := [68.7, 68.7, 68.7, 119.5, 158.9]
 const DEALER_ITEM_SECONDS := 6.0    # one dealer item
 const ITEM_SECONDS := {
 	GM.ITEM_BEER: 7.5, GM.ITEM_CIGARETTES: 6.8, GM.ITEM_HANDCUFFS: 6.0, GM.ITEM_HANDSAW: 6.3,
@@ -533,27 +561,110 @@ func round_end_value(s: Dictionary) -> float:
 
 
 ## Game seconds from a round end that is not a certain win to the end of the
-## batch: in the final showdown REST_FS by the dealer's HP, else REST_SECONDS.
+## batch: by the dealer's HP in batch 2 (REST_B2) and in the final showdown
+## (REST_FS), else (batch 1, Double or Nothing) REST_SECONDS.
 static func rest_seconds(s: Dictionary) -> float:
-	if not s["final_showdown"]:
-		return REST_SECONDS
-	return REST_FS[clampi(s["hp_dealer"], 0, REST_FS.size() - 1)]
+	if s["final_showdown"]:
+		return REST_FS[clampi(s["hp_dealer"], 0, REST_FS.size() - 1)]
+	if not s["endless"] and s["max_hp"] > 2:
+		return REST_B2[clampi(s["hp_dealer"], 0, REST_B2.size() - 1)]
+	return REST_SECONDS
 
 
 ## Estimated chance to win the batch from a round end that is not a certain win
-## (ROUND_END_FIT).
+## (ROUND_END_FIT): Double or Nothing and batch 1 with item_score(), the final
+## showdown with item_score() and the dealer's HP as a table, batch 2 with item
+## values by type (item_logit()).
 func batch_win_chance(s: Dictionary) -> float:
 	var z: float
 	if s["final_showdown"]:
-		var g: Dictionary = ROUND_END_FIT["final_showdown"]
-		var table: Array = g["dealer_hp"]
-		z = g["a"] + g["items"] * item_score(s) + g["hp"] * s["hp_player"] + table[mini(s["hp_dealer"], table.size() - 1)]
-		z += g["beer"] * s["items_player"].count(GM.ITEM_BEER)
-	else:
+		var h: Dictionary = ROUND_END_FIT["final_showdown"]
+		var t6: Array = h["dealer_hp"]
+		z = h["a"] + h["items"] * item_score(s) + h["hp"] * s["hp_player"] + t6[mini(s["hp_dealer"], t6.size() - 1)]
+		z += h["beer"] * s["items_player"].count(GM.ITEM_BEER)
+	elif s["endless"] or s["max_hp"] <= 2:
 		var f: Array = ROUND_END_FIT["don" if s["endless"] else "normal"]
 		z = f[0] + f[1] * item_score(s) + f[2] * s["hp_player"] + f[3] * s["hp_dealer"]
 		z += f[4] * s["items_player"].count(GM.ITEM_BEER)
+	else:
+		var g: Dictionary = ROUND_END_FIT["batch2"]
+		var table: Array = g["dealer_hp"]
+		z = g["a"] + g["hp"] * s["hp_player"] + table[mini(s["hp_dealer"], table.size() - 1)]
+		z += item_logit(s, "player", g["player"]) + item_logit(s, "dealer", g["dealer"])
 	return 1.0 / (1.0 + exp(-z))
+
+
+## Item part of the curve for one side in batch 2, in logit units (values v from
+## ROUND_END_FIT "batch2", see there): the items held and the next handout. The
+## handout is worth what it adds on average: every item that will fit is drawn
+## uniformly from the types below their maximum (ItemManager.GrabItem), so each
+## type comes k times with binomial chance, and k more copies add what they add
+## to the items held (a further copy of handcuffs or a saw counts
+## ITEM_COPY_DECAY times the one before, cigarettes count as healing while they
+## can still heal HP that is missing). A handout item that will not fit is
+## lost and adds nothing.
+func item_logit(s: Dictionary, side: String, v: Dictionary) -> float:
+	var items: Array = s["items_" + side]
+	var n := [0, 0, 0, 0, 0]   # beer, cigarettes, handcuffs, saw, magnifier (TYPE_ORDER)
+	for name in items:
+		var i: int = TYPE_ORDER.find(name)
+		if i >= 0:
+			n[i] += 1
+	# HP the cigarettes can still heal (-1: the wire is cut, they heal nothing)
+	var room: int = -1 if s["wire_" + side] else maxi(0, s["max_hp"] - s["hp_" + side])
+	var z := 0.0
+	for i in range(5):
+		z += _type_gain(v, i, 0, n[i], room)
+	if next_round_items > 0:
+		var fits: int = mini(next_round_items, 8 - items.size())
+		if fits > 0:
+			var types := 0
+			for i in range(5):
+				if n[i] < ITEM_MAX_NORMAL[TYPE_ORDER[i]]:
+					types += 1
+			var p := 1.0 / types
+			for i in range(5):
+				var space: int = ITEM_MAX_NORMAL[TYPE_ORDER[i]] - n[i]
+				for k in range(1, fits + 1 if space > 0 else 1):
+					z += _binomial(fits, k, p) * _type_gain(v, i, n[i], mini(k, space), room)
+	return z
+
+
+## Item types of item_logit() in the order of its counts.
+const TYPE_ORDER := [GM.ITEM_BEER, GM.ITEM_CIGARETTES, GM.ITEM_HANDCUFFS, GM.ITEM_HANDSAW, GM.ITEM_MAGNIFIER]
+
+
+## What kk more copies of item type i (TYPE_ORDER) add in item_logit() when
+## `have` are held (room: HP the cigarettes can still heal, -1 with the wire cut).
+static func _type_gain(v: Dictionary, i: int, have: int, kk: int, room: int) -> float:
+	match i:
+		0:
+			return v["beer"] * kk
+		1:
+			if room < 0:
+				return 0.0
+			var cig_v: Array = v["cigarettes"]
+			var heal_now: int = mini(room, have)
+			var heal_then: int = mini(room, have + kk)
+			return cig_v[0] * (heal_then - heal_now) + cig_v[1] * ((have + kk - heal_then) - (have - heal_now))
+		2:
+			return v["handcuffs"] * (_copies(have + kk) - _copies(have))
+		3:
+			return v["handsaw"] * (_copies(have + kk) - _copies(have))
+	return v["magnifying glass"] * kk
+
+
+## P(k of n draws are one given type) when every draw is that type with chance p.
+static func _binomial(n: int, k: int, p: float) -> float:
+	var c := 1.0
+	for j in range(k):
+		c = c * (n - j) / (j + 1)
+	return c * pow(p, k) * pow(1.0 - p, n - k)
+
+
+## Value of n copies of an item in item_logit(), in copies of the first one.
+static func _copies(n: int) -> float:
+	return (1.0 - pow(ITEM_COPY_DECAY, n)) / (1.0 - ITEM_COPY_DECAY)
 
 
 ## True if the batch is won for sure after this round end (see the header):

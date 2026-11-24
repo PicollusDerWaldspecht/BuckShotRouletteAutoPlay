@@ -353,13 +353,16 @@ func _planner_tests() -> void:
 
 	# No-effect items (magnifier / phone) are searched only when the next
 	# handout will not fit (or the dealer can steal). The search weighs the
-	# freed slot against the time a discard costs. (On 2 HP, where the slot
-	# counts: on full HP these three beers make the batch a 99.99 % win, and
-	# discarding or not is a tie within 0.1 points.)
+	# freed slot against the time a discard costs. (At 1 HP against a dealer on
+	# 4, where the slot counts: with three beers and two pairs of handcuffs the
+	# batch is as good as won, and the slot is worth less than the 6.6 s.)
 	var planner = Planner.new()
-	planner.next_round_items = 4
-	var s := _state({"shells": ["blank"], "hp_player": 2, "items_player": ["magnifying glass", "beer", "beer", "beer", "handcuffs", "handcuffs", "handsaw"]})
+	planner.next_round_items = 2
+	var s := _state({"shells": ["blank"], "hp_player": 1, "items_player": ["magnifying glass", "magnifying glass", "magnifying glass", "magnifying glass",
+		"magnifying glass", "beer", "cigarettes"]})
 	_check("planner: discard magnifier for slots", "item magnifying glass" in _own_turns(planner, s), str(_own_turns(planner, s)))
+	var s_won := _state({"shells": ["blank"], "hp_player": 2, "items_player": ["magnifying glass", "beer", "beer", "beer", "handcuffs", "handcuffs", "handsaw"]})
+	_check("planner: no discard when the batch is as good as won", not "item magnifying glass" in _own_turns(planner, s_won), str(_own_turns(planner, s_won)))
 	planner.next_round_items = 1
 	_check("planner: no discard when slots suffice", not "item magnifying glass" in _own_turns(planner, s), str(_own_turns(planner, s)))
 
@@ -546,25 +549,70 @@ func _planner_tests() -> void:
 	var p_d2: float = pl_b.batch_win_chance(_state({"shells": [], "hp_player": 1, "hp_dealer": 2, "max_hp": 6, "result": "round_over"}))
 	var p_d6: float = pl_b.batch_win_chance(_state({"shells": [], "hp_player": 1, "hp_dealer": 6, "max_hp": 6, "result": "round_over"}))
 	_check("planner: batch scale - at 1 HP the dealer's HP matters (2 vs 6 HP)", p_d2 - p_d6 > 0.15, "%.3f vs %.3f" % [p_d2, p_d6])
-	# A beer in the player's items is a term of its own in the curve, on top of
-	# its item value (calib v0.6.5: about 0.9 HP in the normal game, 0.5 HP in
-	# Double or Nothing; without it the curve moved whenever the play changed how
-	# many beers it kept). The dealer's beers are not ours: they only count
+	# Double or Nothing: a beer in the player's items is a term of its own, on top
+	# of its item value (calib v0.6.5: about 0.5 HP); the dealer's beers only count
 	# against us through his item value.
 	var logit := func(p: float) -> float: return log(p / (1.0 - p))
-	var beer_gain := {}
-	var dealer_beer_gain := {}
-	for endless in [false, true]:
-		var no_beer: float = pl_b.batch_win_chance(_state({"shells": [], "hp_player": 1, "hp_dealer": 4, "max_hp": 6, "endless": endless, "result": "round_over"}))
-		var one_beer: float = pl_b.batch_win_chance(_state({"shells": [], "hp_player": 1, "hp_dealer": 4, "max_hp": 6, "endless": endless, "result": "round_over",
-			"items_player": ["beer"]}))
-		var dealer_beer: float = pl_b.batch_win_chance(_state({"shells": [], "hp_player": 1, "hp_dealer": 4, "max_hp": 6, "endless": endless, "result": "round_over",
-			"items_dealer": ["beer"]}))
-		beer_gain[endless] = logit.call(one_beer) - logit.call(no_beer)
-		dealer_beer_gain[endless] = logit.call(dealer_beer) - logit.call(no_beer)
-	_check("planner: batch scale - a beer counts for itself (normal game about an HP, DoN about half)",
-		beer_gain[false] > 0.9 and beer_gain[false] < 1.6 and beer_gain[true] > 0.6 and beer_gain[true] < 1.4, str(beer_gain))
-	_check("planner: batch scale - the dealer's beers do not count as ours", dealer_beer_gain[false] < 0.0 and dealer_beer_gain[true] < 0.0, str(dealer_beer_gain))
+	var don_beer := func(items: Array, items_d: Array) -> float:
+		return logit.call(pl_b.batch_win_chance(_state({"shells": [], "hp_player": 1, "hp_dealer": 4, "max_hp": 4, "endless": true, "result": "round_over",
+			"items_player": items, "items_dealer": items_d})))
+	var don_beer_gain: float = don_beer.call([GM.ITEM_BEER], []) - don_beer.call([], [])
+	var don_beer_d: float = don_beer.call([], [GM.ITEM_BEER]) - don_beer.call([], [])
+	_check("planner: Double or Nothing - a beer counts about half an HP, the dealer's against us",
+		don_beer_gain > 0.6 and don_beer_gain < 1.4 and don_beer_d < 0.0, "beer %.3f, dealer beer %.3f" % [don_beer_gain, don_beer_d])
+	# Batch 2: item values by type (paired cvar variants of round ends, one item
+	# more or less). The handcuffs count most (skipping a dealer turn when the
+	# bot knows the shells), then a beer, a cigarette that can still heal (about
+	# an HP), then the saw; the player's magnifier has no value of its own (the
+	# search never uses it but to free a slot). The dealer's items count against
+	# us, his saw most, his handcuffs least; his beers for us (he racks shells he
+	# does not know).
+	var b2z := func(items: Array, items_d: Array, hp := 1) -> float:
+		return logit.call(pl_b.batch_win_chance(_state({"shells": [], "hp_player": hp, "hp_dealer": 3, "max_hp": 4, "result": "round_over",
+			"items_player": items, "items_dealer": items_d})))
+	var b2_none: float = b2z.call([], [])
+	var b2_v := {}
+	var b2_d := {}
+	for name in [GM.ITEM_HANDCUFFS, GM.ITEM_BEER, GM.ITEM_CIGARETTES, GM.ITEM_HANDSAW, GM.ITEM_MAGNIFIER]:
+		b2_v[name] = b2z.call([name], []) - b2_none
+		b2_d[name] = b2z.call([], [name]) - b2_none
+	_check("planner: batch 2 - item values by type (cuffs > beer > healing cigarettes > saw > magnifier = 0)",
+		b2_v[GM.ITEM_HANDCUFFS] > b2_v[GM.ITEM_BEER] and b2_v[GM.ITEM_BEER] > b2_v[GM.ITEM_CIGARETTES] and b2_v[GM.ITEM_CIGARETTES] > b2_v[GM.ITEM_HANDSAW]
+		and b2_v[GM.ITEM_HANDSAW] > 0.3 and absf(b2_v[GM.ITEM_MAGNIFIER]) < 0.0001, str(b2_v))
+	_check("planner: batch 2 - the dealer's items count against us by type, his beers for us",
+		b2_d[GM.ITEM_HANDSAW] < b2_d[GM.ITEM_MAGNIFIER] and b2_d[GM.ITEM_HANDSAW] < b2_d[GM.ITEM_HANDCUFFS] and b2_d[GM.ITEM_MAGNIFIER] < 0.0
+		and b2_d[GM.ITEM_HANDCUFFS] < 0.0 and b2_d[GM.ITEM_CIGARETTES] < 0.0 and b2_d[GM.ITEM_BEER] > 0.0, str(b2_d))
+	# A cigarette counts as healing only while HP is missing; further handcuffs
+	# count ITEM_COPY_DECAY times the one before.
+	var cig_low: float = b2z.call([GM.ITEM_CIGARETTES], [], 1) - b2z.call([], [], 1)
+	var cig_full: float = b2z.call([GM.ITEM_CIGARETTES], [], 4) - b2z.call([], [], 4)
+	var cuff2: float = b2z.call([GM.ITEM_HANDCUFFS, GM.ITEM_HANDCUFFS], []) - b2z.call([GM.ITEM_HANDCUFFS], [])
+	_check("planner: batch 2 - cigarettes count more while they can heal, a second pair of cuffs less",
+		cig_low > cig_full and cig_full > 0.0 and absf(cuff2 - Planner.ITEM_COPY_DECAY * b2_v[GM.ITEM_HANDCUFFS]) < 0.0001,
+		"cigarette at 1 HP %.3f, at full HP %.3f, second cuffs %.3f" % [cig_low, cig_full, cuff2])
+	# The next handout in the same units: every item that will fit is worth what
+	# one more item of a type from the pool adds (uniform over the types below
+	# their maximum), so a magnifier that takes the last free slot costs an
+	# average draw.
+	var pl_h = Planner.new()
+	pl_h.next_round_items = 2
+	var seven: Array = [GM.ITEM_BEER, GM.ITEM_BEER, GM.ITEM_HANDSAW, GM.ITEM_HANDSAW, GM.ITEM_CIGARETTES, GM.ITEM_CIGARETTES, GM.ITEM_HANDCUFFS]
+	var s7 := _state({"shells": [], "hp_player": 2, "hp_dealer": 3, "result": "round_over", "items_player": seven})
+	var s8 := _state({"shells": [], "hp_player": 2, "hp_dealer": 3, "result": "round_over", "items_player": seven + [GM.ITEM_MAGNIFIER]})
+	var g2: Dictionary = Planner.ROUND_END_FIT["batch2"]["player"]
+	# one more of each type at these counts (cigarettes at their maximum are out of the pool)
+	var draw: float = (g2["beer"] + g2["handsaw"] * pow(Planner.ITEM_COPY_DECAY, 2) + g2["handcuffs"] * Planner.ITEM_COPY_DECAY + g2["magnifying glass"]) / 4.0
+	var slot: float = pl_h.item_logit(s7, "player", g2) - pl_h.item_logit(s8, "player", g2)
+	_check("planner: batch 2 - the last free slot is worth an average draw from the pool", absf(slot - draw) < 0.0001, "%.4f vs %.4f" % [slot, draw])
+	# Two draws into empty slots: each of the 5 types comes k times with
+	# binomial chance (p = 1/5), so a type with further copies at
+	# ITEM_COPY_DECAY is worth less than two linear draws (2 p = 0.4 of it).
+	var s0 := _state({"shells": [], "hp_player": 1, "hp_dealer": 3, "result": "round_over"})
+	var two: float = 2 * 0.2 * 0.8 + 0.2 * 0.2 * (1.0 + Planner.ITEM_COPY_DECAY)
+	var exact_h: float = 0.4 * g2["beer"] + 0.4 * g2["cigarettes"][0] + two * (g2["handcuffs"] + g2["handsaw"]) + 0.4 * g2["magnifying glass"]
+	var got_h: float = pl_h.item_logit(s0, "player", g2)
+	_check("planner: batch 2 - the next handout is the exact expectation of its draws", absf(got_h - exact_h) < 0.0001 and two < 0.4,
+		"%.4f vs %.4f" % [got_h, exact_h])
 	# A round end that is almost a certain win still scores below a certain win:
 	# it needs the round change and at least one more round (rest_seconds()).
 	var t_hi := _state({"shells": [], "hp_player": 4, "hp_dealer": 2, "endless": true, "result": "round_over",
@@ -575,12 +623,11 @@ func _planner_tests() -> void:
 		"items_player": ["handcuffs", "handcuffs", "cigarettes", "beer", "beer", "beer", "beer", "magnifying glass"]})
 	_check("planner: an almost certain round end scores below a certain win (normal game)", pl_b.batch_win_chance(t_hi_n) > 0.999 and pl_b.terminal(t_hi_n) < pl_b.terminal(t1),
 		"P %.5f: %.2f vs %.2f" % [pl_b.batch_win_chance(t_hi_n), pl_b.terminal(t_hi_n), pl_b.terminal(t1)])
-	# In the final showdown the rest of the batch takes longer the more HP the
-	# dealer has (measured with calib / cvar), in sawed lives like the batch win
-	# chance: from 4 to 5 HP the largest step. Batch 1-2 and Double or Nothing keep
-	# the fixed REST_SECONDS (in batch 2 the measured times traded safety for
-	# speed at a loss). It is never shorter than the opening of the next round
-	# after a certain win.
+	# In batch 2 and the final showdown the rest of the batch takes longer the
+	# more HP the dealer has (measured with calib / cvar), in the final showdown in
+	# sawed lives like the batch win chance: from 4 to 5 HP the largest step.
+	# Batch 1 and Double or Nothing keep the fixed REST_SECONDS. It is never
+	# shorter than the opening of the next round after a certain win.
 	var rest := func(hd: int, mx: int, endless := false) -> float:
 		return Planner.rest_seconds(_state({"shells": [], "hp_player": mx, "hp_dealer": hd, "max_hp": mx, "final_showdown": mx == 6 and not endless,
 			"endless": endless, "result": "round_over"}))
@@ -588,18 +635,19 @@ func _planner_tests() -> void:
 	_check("planner: rest of the batch - final showdown longer with more dealer HP, in sawed lives",
 		r_fs[0] < r_fs[1] and r_fs[1] < r_fs[2] and r_fs[2] < r_fs[3]
 		and r_fs[2] - r_fs[1] > r_fs[1] - r_fs[0] and r_fs[2] - r_fs[1] > r_fs[3] - r_fs[2], str(r_fs))
+	var r_b2: Array = [rest.call(2, 4), rest.call(3, 4), rest.call(4, 4)]
+	_check("planner: rest of the batch - batch 2 longer with more dealer HP", r_b2[0] < r_b2[1] and r_b2[1] < r_b2[2], str(r_b2))
 	var r_fixed := true
 	for hd in range(1, 5):
-		for endless in [false, true]:
-			r_fixed = r_fixed and absf(rest.call(hd, 4, endless) - Planner.REST_SECONDS) < 0.0001 and absf(rest.call(mini(hd, 2), 2, endless) - Planner.REST_SECONDS) < 0.0001
+		r_fixed = r_fixed and absf(rest.call(hd, 4, true) - Planner.REST_SECONDS) < 0.0001 and absf(rest.call(mini(hd, 2), 2) - Planner.REST_SECONDS) < 0.0001
 	var r_min := INF
 	for mx in [2, 4, 6]:
 		for hd in range(1, mx + 1):
 			for hp in range(1, mx + 1):
 				r_min = minf(r_min, Planner.rest_seconds(_state({"shells": [], "hp_player": hp, "hp_dealer": hd, "max_hp": mx,
 					"final_showdown": mx == 6, "result": "round_over"})))
-	_check("planner: rest of the batch - batch 1-2 and DoN fixed, never shorter than the opening after a certain win",
-		r_fixed and r_min > Planner.NEXT_ROUND_WIN_SECONDS, "min %.1f s, batch 2 / DoN %.1f / %.1f s" % [r_min, rest.call(3, 4), rest.call(3, 4, true)])
+	_check("planner: rest of the batch - batch 1 and DoN fixed, never shorter than the opening after a certain win",
+		r_fixed and r_min > Planner.NEXT_ROUND_WIN_SECONDS, "min %.1f s, batch 1 / DoN %.1f / %.1f s" % [r_min, rest.call(2, 2), rest.call(3, 4, true)])
 	# The dealer's HP counts in sawed lives (paired variants of round ends): a saw
 	# doubles a live, and in the final showdown the dealer is beaten at 2 HP (his
 	# wire), so one on 6 HP needs as many sawed lives as one on 5. At 1 HP the
@@ -613,9 +661,9 @@ func _planner_tests() -> void:
 	var step_56: float = fs1.call(5) - fs1.call(6)
 	_check("planner: final showdown - the dealer's HP counts in sawed lives (4 -> 5 HP more than 3 -> 4, far more than 5 -> 6)",
 		step_45 > 1.5 * step_34 and step_45 > 3.0 * step_56 and step_56 > 0.0 and step_34 > 0.0, "%.2f / %.2f / %.2f" % [step_34, step_45, step_56])
-	# The final showdown's own curve counts the player's HP, his items and his
-	# beers too (a beer about 0.85 HP on top of its item value; the dealer's beers
-	# only count against us through his item value).
+	# The final showdown's own curve (v0.6.6) counts the player's HP, his items
+	# and his beers too (a beer about 0.85 HP on top of its item value; the
+	# dealer's beers only count against us through his item value).
 	var fsz := func(hp: int, items: Array, items_d: Array) -> float:
 		return logit.call(pl_b.batch_win_chance(_state({"shells": [], "hp_player": hp, "hp_dealer": 4, "max_hp": 6, "final_showdown": true,
 			"items_player": items, "items_dealer": items_d, "result": "round_over"})))
@@ -626,15 +674,22 @@ func _planner_tests() -> void:
 	_check("planner: final showdown - HP, items and beers count, the dealer's beers not as ours",
 		fs_hp > 1.0 and fs_item > 0.8 and fs_beer > 0.9 and fs_beer < 1.6 and fs_beer_d < 0.0,
 		"HP %.3f, cuffs %.3f, beer %.3f, dealer beer %.3f" % [fs_hp, fs_item, fs_beer, fs_beer_d])
-	# Batch 1-2 keep v0.6.5's curve: every dealer HP counts the same there (the
-	# dealer dies at 0 HP, not at his wire; at 1 HP 2 -> 3 costs 0.08 of the
-	# batches, 3 -> 4 0.06 - a table changed nothing that mattered in play).
-	var b2_1 := func(hd: int) -> float:
-		return logit.call(pl_b.batch_win_chance(_state({"shells": [], "hp_player": 1, "hp_dealer": hd, "max_hp": 4, "result": "round_over"})))
+	# Batch 2: the dealer's HP as a table (at 1 HP 2 -> 3 costs 0.08 of the
+	# batches, 3 -> 4 0.06: a saw doubles a live, so 3 HP need as many sawed lives
+	# as 4). Batch 1 (2 HP, no items) keeps v0.6.5's curve, linear in his HP.
+	var b2_1 := func(hd: int, mx := 4) -> float:
+		return logit.call(pl_b.batch_win_chance(_state({"shells": [], "hp_player": 1, "hp_dealer": hd, "max_hp": mx, "result": "round_over"})))
 	var b2_23: float = b2_1.call(2) - b2_1.call(3)
 	var b2_34: float = b2_1.call(3) - b2_1.call(4)
-	_check("planner: batch 1-2 - v0.6.5's curve, every dealer HP counts the same (2 -> 3 and 3 -> 4 HP)",
-		b2_23 > 0.5 and absf(b2_23 - b2_34) < 0.0001, "%.4f / %.4f" % [b2_23, b2_34])
+	_check("planner: batch 2 - the dealer's HP as a table (2 -> 3 HP costs more than 3 -> 4)", b2_23 > b2_34 and b2_34 > 0.3, "%.4f / %.4f" % [b2_23, b2_34])
+	var f_n: Array = Planner.ROUND_END_FIT["normal"]
+	var b1_state := _state({"shells": [], "hp_player": 1, "hp_dealer": 2, "max_hp": 2, "result": "round_over"})
+	var b1_z: float = f_n[0] + f_n[1] * pl_b.item_score(b1_state) + f_n[2] * 1 + f_n[3] * 2
+	var b1_beer := _state({"shells": [], "hp_player": 1, "hp_dealer": 2, "max_hp": 2, "result": "round_over", "items_player": [GM.ITEM_BEER]})
+	var b1_zb: float = f_n[0] + f_n[1] * pl_b.item_score(b1_beer) + f_n[2] * 1 + f_n[3] * 2 + f_n[4] * 1
+	_check("planner: batch 1 - v0.6.5's curve (beer term included)", absf(logit.call(pl_b.batch_win_chance(b1_state)) - b1_z) < 0.0001
+		and absf(logit.call(pl_b.batch_win_chance(b1_beer)) - b1_zb) < 0.0001 and f_n[4] > 0.5,
+		"%.4f vs %.4f, with a beer %.4f vs %.4f" % [logit.call(pl_b.batch_win_chance(b1_state)), b1_z, logit.call(pl_b.batch_win_chance(b1_beer)), b1_zb])
 	# Double or Nothing keeps the v0.6.5 curve: the dealer's HP linear, one slope
 	# for item_score() (the dealer's items count -0.6 times their value).
 	var don_z := func(hd: int, items: Array, items_d: Array) -> float:
