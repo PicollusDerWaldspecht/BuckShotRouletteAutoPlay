@@ -13,6 +13,10 @@ Recorded game states for checking the dealer model and the AutoPlay logic agains
 
 ## Recordings
 
+### `2026-11-24_autoplay-v0.6.7_normal_x4_actions.jsonl` / `_states.jsonl`
+
+AutoPlay v0.6.7 (batch 2: item values by type in the round end curve, rest of the batch by the dealer's HP), normal game at 4x, Steam closed: all 3 batches won without dying and without taking damage, ending, menu, 2.2 minutes. 18 planner decisions, median 1 ms, slowest 253 ms (final showdown, 8 shells, 6 / 8 items, 2930 nodes), no budget cut; 6 item uses (4 saws, 2 handcuffs). Batch 2 took two rounds: the saw before the live of round 0 (dealer 4 -> 2 HP) and again before the first live of round 1 (2 -> 0). The final showdown: in round 0 the saw and the handcuffs before the single live (dealer 6 -> 4 HP), then the bot fired the last shell, a blank, at itself while the dealer was cuffed; in round 1 the saw and the handcuffs before the first of four lives (his wire cut), then the next live while he was still cuffed. All 18 decisions are v0.6.7's choice offline (with the logged values), and v0.6.6 would have played every one of them the same (v0.6.7 changes about 2 % of batch 2's decisions; this game had 5 there). All 17 replayable decisions replay against the model.
+
 ### `2026-11-24_autoplay-v0.6.6_normal_x4_actions.jsonl` / `_states.jsonl`
 
 AutoPlay v0.6.6 (final showdown: the dealer's HP in sawed lives, rest of the batch by his HP), normal game at 4x, Steam closed: all 3 batches won without dying and without taking damage, ending, menu, 2.4 minutes. 18 planner decisions, median 1 ms, slowest 15 ms, no budget cut; 4 item uses (3 saws, 1 handcuffs). The final showdown took two rounds: the saw before the single live of round 0 (dealer 6 -> 4 HP), the saw again before the first live of round 1 (his wire cut), then he shot himself with a live on his own turn. All 18 decisions are v0.6.6's choice offline, and v0.6.5 would have played every one of them the same (v0.6.6 changes about 2 % of the final showdown's decisions). All 17 replayable decisions replay against the model.
