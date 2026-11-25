@@ -84,6 +84,13 @@ extends RefCounted
 ## item (in the normal game rarely a beer, which counts for about an HP or more
 ## there), and in Double or Nothing holding a type at its maximum (taking it out
 ## of the pool) is rewarded.
+##
+## Trace (tools/explain): with `trace` set, the search reports every search,
+## action, outcome and state node to that object (tools/explain/
+## trace_recorder.gd), so the explainer can show why a move wins. The hooks only
+## pass values the search computes anyway; with `trace` null (always in the
+## game) each costs one null check. tests/run_tests.gd ("trace") checks that
+## decisions, values and node counts are the same with and without it.
 
 const GM = preload("game_model.gd")
 const DM = preload("dealer_model.gd")
@@ -287,6 +294,8 @@ var max_nodes := 20000
 var objective := "value"
 ## Items handed out at the start of the next round (0 = unknown / none).
 var next_round_items := 0
+## Search trace for tools/explain (see the header); null = off.
+var trace = null
 
 var nodes := 0
 var _memo := {}
@@ -368,6 +377,8 @@ func _search(state: Dictionary, core: bool) -> Dictionary:
 	# The root is a real decision: discards are allowed here.
 	state = GM.copy(state)
 	state["seq_start"] = true
+	if trace != null:
+		trace.search_begin(state, core)
 	var results: Array = []
 	var actions := search_actions(state)
 	for i in range(actions.size()):
@@ -386,13 +397,16 @@ func _search(state: Dictionary, core: bool) -> Dictionary:
 	for i in range(results.size()):
 		if i != best_i:
 			ordered.append(results[i])
-	return {
+	var res := {
 		"action": results[best_i]["action"],
 		"value": results[best_i]["value"],
 		"alternatives": ordered,
 		"nodes": nodes,
 		"approximate": _cut,
 	}
+	if trace != null:
+		trace.search_end(res)
+	return res
 
 
 static func _tie_rank(state: Dictionary, action: Dictionary) -> int:
@@ -424,6 +438,8 @@ func dominated(state: Dictionary, a: Dictionary) -> bool:
 func _action_value(state: Dictionary, action: Dictionary, shots_only := false, root := false) -> float:
 	var timed := objective == "value"
 	var total: float = -weights["time"] * action_seconds(action) if timed else 0.0
+	if trace != null:
+		trace.action_begin(state, action, shots_only, root)
 	# Start of an own turn after this action (see the header)? Yes after a
 	# dealer turn, after a chance outcome and after a root action; after a
 	# no-effect item unchanged; after any other action of the player no.
@@ -438,6 +454,10 @@ func _action_value(state: Dictionary, action: Dictionary, shots_only := false, r
 			if timed:
 				v -= weights["time"] * dealer_seconds(r["log"])
 			total += o["p"] * r["p"] * v
+			if trace != null:
+				trace.outcome(o, r, v)
+	if trace != null:
+		trace.action_end(total)
 	return total
 
 
@@ -470,8 +490,11 @@ func _value(s: Dictionary) -> float:
 	if _memo.has(key):
 		return _memo[key]
 	nodes += 1
+	if trace != null:
+		trace.node_begin(s, key, false)
+	var cut := nodes > _limit
 	var best: float
-	if nodes > _limit:
+	if cut:
 		_cut = true
 		best = _shot_value(s)
 	else:
@@ -479,6 +502,8 @@ func _value(s: Dictionary) -> float:
 		for a in _ordered(s, search_actions(s)):
 			best = maxf(best, _action_value(s, a))
 	_memo[key] = best
+	if trace != null:
+		trace.node_end(best, cut)
 	return best
 
 
@@ -526,13 +551,18 @@ func _shot_value(s: Dictionary) -> float:
 	if _shot_memo.has(key):
 		return _shot_memo[key]
 	_shot_nodes += 1
+	if trace != null:
+		trace.node_begin(s, key, true)
+	var capped := _shot_nodes > max_nodes * 4
 	var best: float
-	if _shot_nodes > max_nodes * 4:
+	if capped:
 		best = round_end_value(s)
 	else:
 		best = maxf(_action_value(s, {"type": "shoot", "target": "self"}, true),
 			_action_value(s, {"type": "shoot", "target": "dealer"}, true))
 	_shot_memo[key] = best
+	if trace != null:
+		trace.node_end(best, capped)
 	return best
 
 
@@ -592,6 +622,88 @@ func batch_win_chance(s: Dictionary) -> float:
 		z = g["a"] + g["hp"] * s["hp_player"] + table[mini(s["hp_dealer"], table.size() - 1)]
 		z += item_logit(s, "player", g["player"]) + item_logit(s, "dealer", g["dealer"])
 	return 1.0 / (1.0 + exp(-z))
+
+
+## batch_win_chance() split into its terms, for tools/explain (the search does
+## not use it): {"stage", "terms": [[key, value in logit units], ...], "z", "p",
+## "rest"}. The terms add up to z, the logit of p == batch_win_chance(s); rest is
+## rest_seconds(s). Keys: "base", "hp", "dealer_hp", then in batch 2 every item
+## type held ("own:<item>" / "dealer:<item>") and each side's next handout
+## ("own:handout" / "dealer:handout"), elsewhere item_score() in its four parts
+## ("own:items", "dealer:items", "own:handout", "dealer:handout") and "beer".
+## tests/run_tests.gd checks the sum against batch_win_chance() in every stage.
+func round_end_terms(s: Dictionary) -> Dictionary:
+	var terms: Array = []
+	var stage: String
+	if s["final_showdown"]:
+		stage = "final_showdown"
+		var h: Dictionary = ROUND_END_FIT["final_showdown"]
+		var t6: Array = h["dealer_hp"]
+		terms = [["base", h["a"]], ["hp", h["hp"] * s["hp_player"]], ["dealer_hp", t6[mini(s["hp_dealer"], t6.size() - 1)]]]
+		terms.append_array(_item_score_terms(s, h["items"]))
+		terms.append(["beer", h["beer"] * s["items_player"].count(GM.ITEM_BEER)])
+	elif s["endless"] or s["max_hp"] <= 2:
+		stage = "don" if s["endless"] else "normal"
+		var f: Array = ROUND_END_FIT[stage]
+		terms = [["base", f[0]], ["hp", f[2] * s["hp_player"]], ["dealer_hp", f[3] * s["hp_dealer"]]]
+		terms.append_array(_item_score_terms(s, f[1]))
+		terms.append(["beer", f[4] * s["items_player"].count(GM.ITEM_BEER)])
+	else:
+		stage = "batch2"
+		var g: Dictionary = ROUND_END_FIT["batch2"]
+		var table: Array = g["dealer_hp"]
+		terms = [["base", g["a"]], ["hp", g["hp"] * s["hp_player"]], ["dealer_hp", table[mini(s["hp_dealer"], table.size() - 1)]]]
+		terms.append_array(_item_logit_terms(s, "player", g["player"]))
+		terms.append_array(_item_logit_terms(s, "dealer", g["dealer"]))
+	var z := 0.0
+	for t in terms:
+		z += t[1]
+	return {"stage": stage, "terms": terms, "z": z, "p": batch_win_chance(s), "rest": rest_seconds(s)}
+
+
+## item_score() in its four parts (round_end_terms()), each times the slope k.
+func _item_score_terms(s: Dictionary, k: float) -> Array:
+	var own_h := 0.0
+	var dealer_h := 0.0
+	if next_round_items > 0:
+		var fits: int = mini(next_round_items, 8 - s["items_player"].size())
+		own_h = weights["next_handout"] * fits * expected_draw_value(s)
+		var fits_d: int = mini(next_round_items, 8 - s["items_dealer"].size())
+		dealer_h = weights["dealer_items"] * weights["dealer_handout"] * fits_d * expected_draw_value(s, "dealer")
+	return [["own:items", k * inventory_value(s, "player")], ["dealer:items", k * weights["dealer_items"] * inventory_value(s, "dealer")],
+		["own:handout", k * own_h], ["dealer:handout", k * dealer_h]]
+
+
+## item_logit() of one side in its terms (round_end_terms()): every item type
+## held, then the next handout.
+func _item_logit_terms(s: Dictionary, side: String, v: Dictionary) -> Array:
+	var prefix := "own:" if side == "player" else "dealer:"
+	var items: Array = s["items_" + side]
+	var n := [0, 0, 0, 0, 0]
+	for name in items:
+		var i: int = TYPE_ORDER.find(name)
+		if i >= 0:
+			n[i] += 1
+	var room: int = -1 if s["wire_" + side] else maxi(0, s["max_hp"] - s["hp_" + side])
+	var terms: Array = []
+	for i in range(5):
+		if n[i] > 0:
+			terms.append([prefix + TYPE_ORDER[i], _type_gain(v, i, 0, n[i], room)])
+	var handout := 0.0
+	if next_round_items > 0:
+		var fits: int = mini(next_round_items, 8 - items.size())
+		if fits > 0:
+			var types := 0
+			for i in range(5):
+				if n[i] < ITEM_MAX_NORMAL[TYPE_ORDER[i]]:
+					types += 1
+			var p := 1.0 / types
+			for i in range(5):
+				var space: int = ITEM_MAX_NORMAL[TYPE_ORDER[i]] - n[i]
+				for k in range(1, fits + 1 if space > 0 else 1):
+					handout += _binomial(fits, k, p) * _type_gain(v, i, n[i], mini(k, space), room)
+	terms.append([prefix + "handout", handout])
+	return terms
 
 
 ## Item part of the curve for one side in batch 2, in logit units (values v from

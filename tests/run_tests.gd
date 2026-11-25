@@ -37,6 +37,8 @@ func _init() -> void:
 	_edge_case_tests()
 	print("== prognosis")
 	_prognosis_tests()
+	print("== trace")
+	_trace_tests()
 	print("== %d passed, %d failed" % [_passed, _failed])
 	quit(0 if _failed == 0 else 1)
 
@@ -101,6 +103,11 @@ func _compile_check() -> void:
 		for f in DirAccess.get_files_at(dir):
 			if f.ends_with(".gd") and not f in COMPILE_SKIP:
 				paths.append(dir.path_join(f))
+	var explain_dir := _root.path_join("tools/explain")
+	if DirAccess.dir_exists_absolute(explain_dir):
+		for f in DirAccess.get_files_at(explain_dir):
+			if f.ends_with(".gd"):
+				paths.append(explain_dir.path_join(f))
 	for path in paths:
 		var script = load(path)
 		_check("compiles: " + path.trim_prefix(_root + "/"), script != null and script.can_instantiate())
@@ -1107,3 +1114,789 @@ func _prognosis_tests() -> void:
 	planner.weights["dealer_handout"] = 1.0
 	var with_cigs := _state({"items_dealer": ["cigarettes", "cigarettes"]})
 	_check("prognosis: dealer pool follows his own maxima", absf(planner.expected_draw_value(with_cigs, "dealer") - planner.expected_draw_value(_state({}), "dealer")) > 0.01)
+
+
+# --- trace (tools/explain) ----------------------------------------------------
+
+## Recorder runs of _trace_recorder_tests(), reused by the later trace tests:
+## [{"name", "state", "next", "planner", "rec", "result"}].
+var _trace_runs: Array = []
+
+
+func _trace_tests() -> void:
+	_trace_curve_tests()
+	_trace_recorder_tests()
+	_trace_event_tests()
+	_trace_export_tests()
+	_trace_explainer_tests()
+	_trace_live_tests()
+
+
+func _write_text(path: String, text: String) -> void:
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_string(text)
+	f.close()
+
+
+func _rm_tree(path: String) -> void:
+	if not DirAccess.dir_exists_absolute(path):
+		return
+	for d in DirAccess.get_directories_at(path):
+		_rm_tree(path.path_join(d))
+	for f in DirAccess.get_files_at(path):
+		DirAccess.remove_absolute(path.path_join(f))
+	DirAccess.remove_absolute(path)
+
+
+## Live mode (explain.ps1 -Live): the explainer follows the newest bot log as
+## it grows, writes the live page, index.js and one d_<i>.js per decision, and
+## rewrites the previous decision once the next one shows what happened.
+func _trace_live_tests() -> void:
+	var ex = load(_root.path_join("tools/explain/explainer.gd")).new(_root)
+	if not ex.has_method("live_poll"):
+		_check("trace: live mode exists", false, "explainer.gd has no live_poll()")
+		return
+	var base := _root.path_join("build/test_live")
+	_rm_tree(base)
+	var logs := base.path_join("logs")
+	var out := base.path_join("out")
+	DirAccess.make_dir_recursive_absolute(logs)
+	var lines: Array = []
+	var f := FileAccess.open(_root.path_join("testdata/playtests/2026-11-24_autoplay-v0.6.7_normal_x4_actions.jsonl"), FileAccess.READ)
+	while not f.eof_reached() and lines.size() < 2:
+		var line := f.get_line().strip_edges()
+		if line.contains("\"phase\":\"player_turn\"") and line.contains("\"details\""):
+			lines.append(line)
+	# The second decision still being written: only the first one counts. A game
+	# folder left by an earlier run goes at the start.
+	var log_a := logs.path_join("autoplay_actions_2026-11-25T10-00-00.jsonl")
+	_write_text(log_a, lines[0] + "\n" + lines[1].substr(0, 40))
+	DirAccess.make_dir_recursive_absolute(out.path_join("live/autoplay_actions_old"))
+	_write_text(out.path_join("live/autoplay_actions_old/d_0.js"), "EXPLAIN.add({});")
+	# A folder that is not a game folder of the explainer stays.
+	DirAccess.make_dir_recursive_absolute(out.path_join("live/notes"))
+	_write_text(out.path_join("live/notes/keep.txt"), "mine")
+	ex.live_start(out, logs)
+	_check("trace: live mode clears game folders of earlier runs", not DirAccess.dir_exists_absolute(out.path_join("live/autoplay_actions_old"))
+		and FileAccess.file_exists(out.path_join("live/notes/keep.txt")))
+	var n1: int = ex.live_poll(1000)
+	var st1: Dictionary = ex.live_state()
+	_write_text(log_a, lines[0] + "\n" + lines[1] + "\n")
+	var n2: int = ex.live_poll(2000)
+	var st2: Dictionary = ex.live_state()
+	var game_dir := out.path_join("live").path_join(str(st2.get("game", "")))
+	var page := FileAccess.get_file_as_string(out.path_join("live/index.html"))
+	var idx := FileAccess.get_file_as_string(out.path_join("live/index.js"))
+	var d0 := FileAccess.get_file_as_string(game_dir.path_join("d_0.js"))
+	_check("trace: live mode follows a growing log", n1 == 1 and st1.get("n", -1) == 1 and n2 == 1 and st2.get("n", -1) == 2 and st2.get("rev", []) == [2, 1]
+		and st2.get("status", "") == "running" and page.contains("window.EXPLAIN_LIVE = true;") and not page.contains("EXPLAIN.load(")
+		and idx.begins_with("EXPLAIN.index(") and idx.contains("\"n\":2") and d0.begins_with("EXPLAIN.add(") and d0.contains("\"realized\":{"),
+		"%d %s | %d %s | %s" % [n1, str(st1), n2, str(st2), idx.substr(0, 200)])
+	# An empty newer log is ignored; a newer one with lines takes over.
+	_write_text(logs.path_join("autoplay_actions_2026-11-25T11-00-00.jsonl"), "")
+	ex.live_poll(3000)
+	var same: bool = ex.live_state().get("game", "") == st2.get("game", "?")
+	_write_text(logs.path_join("autoplay_actions_2026-11-25T12-00-00.jsonl"), lines[0] + "\n")
+	ex.live_poll(4000)
+	var st3: Dictionary = ex.live_state()
+	_check("trace: live mode switches to a newer game", same and st3.get("game", "") != st2.get("game", "") and st3.get("n", -1) == 1
+		and not DirAccess.dir_exists_absolute(game_dir), "%s | %s" % [str(st2), str(st3)])
+	ex.live_poll(4000 + 31000)
+	_check("trace: live status rests 30 s after the log stopped", st3.get("status", "") == "running" and ex.live_state().get("status", "") == "resting", str(ex.live_state()))
+	# Logs that are already stale at the start belong to old games, all of them
+	# (here: stale after -1 s, so every log there): the live page waits for a
+	# new one.
+	var ex2 = load(_root.path_join("tools/explain/explainer.gd")).new(_root)
+	ex2.live_start(out, logs, -1)
+	var waited: int = ex2.live_poll(5000)
+	var st4: Dictionary = ex2.live_state()
+	_write_text(logs.path_join("autoplay_actions_2026-11-25T13-00-00.jsonl"), lines[0] + "\n")
+	ex2.live_poll(6000)
+	var st5: Dictionary = ex2.live_state()
+	_check("trace: live mode skips every stale log at the start", waited == 0 and st4.get("n", -1) == 0 and st4.get("status", "") == "waiting"
+		and st5.get("game", "") == "autoplay_actions_2026-11-25T13-00-00" and st5.get("n", -1) == 1, "%s | %s" % [str(st4), str(st5)])
+	# A stale log that grows again (a game paused with F9 for a while) counts.
+	var ex3 = load(_root.path_join("tools/explain/explainer.gd")).new(_root)
+	ex3.live_start(out, logs, -1)
+	ex3.live_poll(7000)
+	var st6: Dictionary = ex3.live_state()
+	_write_text(logs.path_join("autoplay_actions_2026-11-25T13-00-00.jsonl"), lines[0] + "\n" + lines[1] + "\n")
+	ex3.live_poll(8000)
+	var st7: Dictionary = ex3.live_state()
+	_check("trace: live mode takes a stale log back when it grows", st6.get("n", -1) == 0 and st7.get("game", "") == "autoplay_actions_2026-11-25T13-00-00"
+		and st7.get("n", -1) == 2, "%s | %s" % [str(st6), str(st7)])
+	_rm_tree(base)
+
+
+## The explainer (tools/explain/explainer.gd): it reads a decision log,
+## explains every planner decision, checks it against the log and marks what
+## really happened next; plus the helpers of the live mode.
+func _trace_explainer_tests() -> void:
+	var Explainer = load(_root.path_join("tools/explain/explainer.gd"))
+	if Explainer == null:
+		_check("trace: explainer script exists", false, "tools/explain/explainer.gd missing")
+		return
+	_check("trace: explainer parses logged moves",
+		Explainer.action_from_text("shoot self") == {"type": "shoot", "target": "self"} and Explainer.action_from_text("shoot dealer") == {"type": "shoot", "target": "dealer"}
+		and Explainer.action_from_text("use handsaw") == {"type": "item", "name": "handsaw"} and Explainer.action_from_text("steal expired medicine") == {"type": "steal", "name": "expired medicine"}
+		and Explainer.action_from_text("bogus").is_empty()
+		and Explainer.version_from_name("2026-11-21_autoplay-v0.6.3_normal_x4_actions.jsonl") == "v0.6.3" and Explainer.version_from_name("2026-11-21_autoplay_full-win_actions.jsonl") == "")
+	var ex = Explainer.new(_root)
+	var dir := _root.path_join("testdata/playtests")
+	# The v0.6.7 recording: today's planner, so every decision is exact, and
+	# every decision but the last knows which of its outcomes happened.
+	var r67: Dictionary = ex.explain_log(dir.path_join("2026-11-24_autoplay-v0.6.7_normal_x4_actions.jsonl"))
+	var dec67: Array = r67["game"]["decisions"]
+	var bad := ""
+	for i in range(dec67.size()):
+		var dd: Dictionary = dec67[i]
+		if bad == "" and "mismatch" in dd["badges"]:
+			bad = "decision %d: mismatch" % i
+		if bad == "" and i < dec67.size() - 1:
+			var rz = dd["realized"]
+			if rz == null:
+				bad = "decision %d: nothing realized" % i
+			elif rz["kind"] == "same_round" and not (rz["o"] >= 0 and rz["o"] < dd["n"][dd["alts"][dd["played"]]["line"]]["out"].size()):
+				bad = "decision %d: realized outcome %s out of range" % [i, str(rz["o"])]
+	_check("trace: explainer matches the v0.6.7 recording", r67["report"]["n"] == 18 and r67["report"]["exact"] == 18 and bad == ""
+		and r67["game"]["meta"]["explained_by"] == "v0.6.7", "%s | %s" % [str(r67["report"]), bad])
+	# An old recording: other moves, compared with today's choice.
+	var r02: Dictionary = ex.explain_log(dir.path_join("2026-11-21_autoplay-v0.2_x3_full-win_actions.jsonl"))
+	var bad02 := ""
+	for dd in r02["game"]["decisions"]:
+		if dd["match"] == "diff" and bad02 == "" and not (dd["played"] != dd["best"] and dd["cmp"] == dd["best"] and "mismatch" in dd["badges"]):
+			bad02 = "t=%d: played %d best %d cmp %d %s" % [dd["t"], dd["played"], dd["best"], dd["cmp"], str(dd["badges"])]
+	_check("trace: explainer explains an old recording", r02["report"]["n"] == 23 and r02["report"]["diff"] >= 1 and bad02 == ""
+		and r02["game"]["meta"]["played_by"] == "v0.2", "%s | %s" % [str(r02["report"]), bad02])
+	# A move the search skips (a magnifier without slot need or steal) is
+	# valued on its own: only its time is lost.
+	var snap := {"batch": 1, "round": 0, "endless": false, "hp": {"player": 4, "dealer": 4, "max": 4}, "shells": ["blank", "live"],
+		"items": {"player": [{"name": "magnifying glass"}, {"name": "handsaw"}], "dealer": []}, "wire_cut": {"player": false, "dealer": false},
+		"sawed": false, "dealer_known_shells": [false, false], "next_round_items": 0}
+	var entry := {"t_ms": 1, "phase": "player_turn", "action": "use magnifying glass", "state": snap,
+		"details": {"alternatives": [{"action": "use magnifying glass", "value": 0.0}], "value": 0.0, "nodes": 1, "approximate": false}}
+	var dm: Dictionary = ex.explain_entry(entry, {}, {"i": 0, "cycle": 0})
+	var pa: Dictionary = dm["alts"][dm["played"]] if dm["played"] >= 0 else {}
+	_check("trace: explainer values a move the search skips", dm["match"] == "diff" and not pa.is_empty() and not pa["searched"] and pa["line"] >= 0
+		and pa["v"] < dm["alts"][dm["best"]]["v"] and dm["realized"] == null, JSON.stringify(dm).substr(0, 1500))
+	# What happened next, read off the next decision (the player begins every
+	# round, so nothing comes in between): two round ends (the dealer's medicine,
+	# +2 or -1, before his last shot) show apart by the HP the next round starts
+	# with; a scene change without the ending means the bot died, also when the
+	# game restarts the same round or a new DoN run begins in batch 1; the ending
+	# means the dealer died.
+	var med := {"batch": 1, "round": 0, "endless": true, "hp": {"player": 3, "dealer": 2, "max": 4}, "shells": ["blank", "live"],
+		"items": {"player": [], "dealer": [{"name": "expired medicine"}]}, "wire_cut": {"player": false, "dealer": false},
+		"sawed": false, "dealer_known_shells": [false, false], "next_round_items": 2}
+	var bad_end := ""
+	for dealer_hp in [4, 1]:
+		var nm: Dictionary = med.duplicate(true)
+		nm["round"] = 1
+		nm["shells"] = ["live", "blank", "blank"]
+		nm["dealer_known_shells"] = [false, false, false]
+		nm["hp"] = {"player": 2, "dealer": dealer_hp, "max": 4}
+		nm["items"] = {"player": [{"name": "beer"}], "dealer": [{"name": "handsaw"}]}
+		var mark: Array = _realized_mark(ex.explain_entry(_logged_turn(med, "shoot dealer"), _logged_turn(nm, "shoot self"), {"i": 0, "cycle": 1, "next": {"cycle": 1}}))
+		# (the dealer on 1 HP: a certain win next round)
+		if bad_end == "" and mark.slice(0, 3) != ["round_over", "certain" if dealer_hp == 1 else "round_end", [2, dealer_hp]]:
+			bad_end = "dealer at %d HP: %s" % [dealer_hp, str(mark)]
+	_check("trace: explainer marks the round end the next round shows", bad_end == "", bad_end)
+	# The dealer's phone (DoN): two outcomes alike but for what it showed him
+	# (shell 2: live, shell 3: blank); the dealer's knowledge in the next
+	# decision tells which one it was.
+	var ph := {"batch": 1, "round": 0, "endless": true, "hp": {"player": 3, "dealer": 3, "max": 4}, "shells": ["blank", "blank", "live", "blank"],
+		"items": {"player": [], "dealer": [{"name": "burner phone"}]}, "wire_cut": {"player": false, "dealer": false},
+		"sawed": false, "dealer_known_shells": [false, false, false, false], "next_round_items": 2}
+	var bad_ph := ""
+	for shown in [[[true], 3], [[false], 2]]:
+		var np: Dictionary = ph.duplicate(true)
+		np["shells"] = ["blank"]
+		np["hp"] = {"player": 2, "dealer": 3, "max": 4}
+		np["items"] = {"player": [], "dealer": []}
+		np["dealer_known_shells"] = shown[0]
+		var dp: Dictionary = ex.explain_entry(_logged_turn(ph, "shoot dealer"), _logged_turn(np, "shoot self"), {"i": 0, "cycle": 1, "next": {"cycle": 1}})
+		var rzp = dp["realized"]
+		var idx := -1
+		if rzp != null and int(rzp["o"]) >= 0:
+			for ev in dp["n"][dp["alts"][dp["played"]]["line"]]["out"][int(rzp["o"])]["ev"]:
+				if ev["kind"] == "phone":
+					idx = int(ev["index"])
+		if bad_ph == "" and idx != shown[1]:
+			bad_ph = "dealer knows %s: %s, phone shows shell %d" % [str(shown[0]), str(rzp), idx]
+	_check("trace: explainer tells the dealer's phone outcomes apart", bad_ph == "", bad_ph)
+	var saw := {"batch": 1, "round": 0, "endless": false, "hp": {"player": 2, "dealer": 4, "max": 4}, "shells": ["blank", "blank", "live"],
+		"items": {"player": [], "dealer": [{"name": "handsaw"}]}, "wire_cut": {"player": false, "dealer": false},
+		"sawed": false, "dealer_known_shells": [false, false, false], "next_round_items": 2}
+	var restart: Dictionary = saw.duplicate(true)
+	restart["hp"] = {"player": 4, "dealer": 4, "max": 4}
+	restart["shells"] = ["live", "live", "blank", "blank"]
+	restart["dealer_known_shells"] = [false, false, false, false]
+	restart["items"] = {"player": [{"name": "beer"}, {"name": "cigarettes"}], "dealer": [{"name": "beer"}, {"name": "magnifying glass"}]}
+	var don_saw: Dictionary = saw.duplicate(true)
+	don_saw["endless"] = true
+	var new_run := {"batch": 0, "round": 0, "endless": true, "hp": {"player": 2, "dealer": 2, "max": 2}, "shells": ["live", "blank"],
+		"items": {"player": [], "dealer": []}, "wire_cut": {"player": false, "dealer": false}, "sawed": false,
+		"dealer_known_shells": [false, false], "next_round_items": 0}
+	var died_same: Array = _realized_mark(ex.explain_entry(_logged_turn(saw, "shoot dealer"), _logged_turn(restart, "shoot self"),
+		{"i": 0, "cycle": 1, "next": {"cycle": 1, "left": true}}))
+	var died_don: Array = _realized_mark(ex.explain_entry(_logged_turn(don_saw, "shoot dealer"), _logged_turn(new_run, "shoot self"),
+		{"i": 0, "cycle": 1, "next": {"cycle": 1, "left": true}}))
+	var fs := {"batch": 2, "round": 0, "endless": false, "hp": {"player": 3, "dealer": 1, "max": 6}, "shells": ["live"],
+		"items": {"player": [], "dealer": []}, "wire_cut": {"player": false, "dealer": true}, "sawed": false,
+		"dealer_known_shells": [false], "next_round_items": 0}
+	var new_game: Dictionary = new_run.duplicate(true)
+	new_game["endless"] = false
+	var won: Array = _realized_mark(ex.explain_entry(_logged_turn(fs, "shoot dealer"), _logged_turn(new_game, "shoot self"),
+		{"i": 0, "cycle": 1, "next": {"cycle": 1, "left": true, "ending": true}}))
+	_check("trace: explainer marks the bot's death before a restart", died_same == ["player_dead", "dead", [0, 4], "bad"] and died_don == ["player_dead", "dead", [0, 4], "bad"]
+		and won.slice(0, 2) == ["dealer_dead", "dealer_dead"], "%s | %s | %s" % [str(died_same), str(died_don), str(won)])
+	# InputTest logs carry no planner details.
+	var rin: Dictionary = ex.explain_log(dir.path_join("2026-11-21_inputtest_full-win_actions.jsonl"))
+	_check("trace: explainer skips logs without planner details", rin["report"]["skipped"] == 27 and rin["report"]["n"] == 0, str(rin["report"]))
+	# Live mode helpers: whole lines only; the newest non-empty bot log.
+	var newest: String = Explainer.newest_log([{"name": "autoplay_actions_2026-11-24T18-45-07.jsonl", "size": 9},
+		{"name": "autoplay_actions_2026-11-25T10-00-00.jsonl", "size": 0}, {"name": "state_log_2026-11-26T00-00-00.jsonl", "size": 5}])
+	_check("trace: live helpers", Explainer.complete_lines("a\nb\nc") == [["a", "b"], "c"] and Explainer.complete_lines("a\n") == [["a"], ""]
+		and Explainer.complete_lines("a\r\nb") == [["a"], "b"] and newest == "autoplay_actions_2026-11-24T18-45-07.jsonl" and Explainer.newest_log([]) == "",
+		"%s | %s" % [str(Explainer.complete_lines("a\nb\nc")), newest])
+
+
+## A planner with the trace recorder, its decision on `s` and the recorder
+## (budget: the planner's max_nodes, 0 = its default).
+func _traced(s: Dictionary, next: int, budget: int = 0) -> Dictionary:
+	var Recorder = load(_root.path_join("tools/explain/trace_recorder.gd"))
+	var pl = Planner.new()
+	pl.next_round_items = next
+	if budget > 0:
+		pl.max_nodes = budget
+	var rec = Recorder.new(pl)
+	pl.trace = rec
+	var r: Dictionary = pl.best_action(s)
+	pl.trace = null
+	return {"planner": pl, "rec": rec, "result": r}
+
+
+## A logged player_turn line on table `snap` (snapshot format) that played `move`.
+func _logged_turn(snap: Dictionary, move: String) -> Dictionary:
+	return {"t_ms": 1, "phase": "player_turn", "state": snap,
+		"details": {"alternatives": [{"action": move, "value": 0.0}], "value": 0.0, "nodes": 1, "approximate": false}}
+
+
+## What the explainer marks as having happened: [kind, the marked outcome's node
+## (its end kind for an end node, "" for none), its HP (end nodes), luck];
+## [] when it marks nothing.
+func _realized_mark(dd: Dictionary) -> Array:
+	var rz = dd["realized"]
+	if rz == null:
+		return []
+	var node := ""
+	var hp = null
+	if int(rz["o"]) >= 0:
+		var o: Dictionary = dd["n"][dd["alts"][dd["played"]]["line"]]["out"][int(rz["o"])]
+		if not o.get("rare", false):
+			var nd: Dictionary = dd["n"][o["c"]]
+			node = nd["kind"] if nd["k"] == "end" else nd["k"]
+			if nd.has("st"):
+				hp = nd["st"]["hp"]
+	return [rz["kind"], node, hp, dd["luck"]]
+
+
+func _exp_alt(exp: Dictionary, text: String) -> int:
+	for i in range(exp["alts"].size()):
+		if _act_text(exp["alts"][i]["a"]) == text:
+			return i
+	return -1
+
+
+## The export of a decision (tools/explain/tree_export.gd): every node carries
+## its batch win chance and time on the planner's scale, the move lines follow
+## the search, and the examples of the design come out as discussed.
+func _trace_export_tests() -> void:
+	var Export = load(_root.path_join("tools/explain/tree_export.gd"))
+	var Events = load(_root.path_join("tools/explain/events.gd"))
+	if Export == null or Events == null:
+		_check("trace: export script exists", false, "tools/explain/tree_export.gd missing")
+		return
+	var ex = Export.new(Planner, GM, DM, Events.new(GM, DM))
+	# Values: the planner's, and V = D + (WIN - D) (1 - q) - w t at every node.
+	var bad := ""
+	var biggest := 0
+	var n_nodes := 0
+	for run in _trace_runs:
+		var r: Dictionary = run["result"]
+		var e: Dictionary = ex.export_decision(run["rec"], r, r["action"], {"raw": true})
+		biggest = maxi(biggest, e["n"].size())
+		n_nodes += e["n"].size()
+		var g: Dictionary = e["goal"]
+		if bad == "" and e["alts"][e["best"]]["a"] != r["action"]:
+			bad = "%s: best %s, planner %s" % [run["name"], str(e["alts"][e["best"]]["a"]), str(r["action"])]
+		for alt in r["alternatives"]:
+			var i := -1
+			for j in range(e["alts"].size()):
+				if e["alts"][j]["a"] == alt["action"]:
+					i = j
+			if bad == "" and (i < 0 or absf(e["alts"][i]["v"] - alt["value"]) > 1e-6):
+				bad = "%s: %s planner %.6f, export %s" % [run["name"], str(alt["action"]), alt["value"], str(e["alts"][i]["v"]) if i >= 0 else "missing"]
+		for alt in e["alts"]:
+			if bad == "" and absf(alt["v"] - (g["d"] + (g["win"] - g["d"]) * (1.0 - alt["q"]) - g["w"] * alt["t"])) > 1e-6:
+				bad = "%s: alternative %s v %.6f q %.9f t %.3f" % [run["name"], str(alt["a"]), alt["v"], alt["q"], alt["t"]]
+		# Two lines that both end the batch differ in nothing that matters.
+		for key in e["diff"]:
+			for dd in e["diff"][key]:
+				if bad == "" and dd["c"] == "end" and dd["ka"] == dd["kb"] and dd["ka"] in ["dealer_dead", "dead"]:
+					bad = "%s: end difference between two %s lines" % [run["name"], dd["ka"]]
+		for id in e["n"]:
+			var nd: Dictionary = e["n"][id]
+			if bad == "" and absf(nd["v"] - (g["d"] + (g["win"] - g["d"]) * (1.0 - nd["q"]) - g["w"] * nd["t"])) > 1e-6:
+				bad = "%s: node %s %s v %.6f q %.9f t %.3f" % [run["name"], str(id), nd["k"], nd["v"], nd["q"], nd["t"]]
+			if nd["k"] == "act":
+				var ps := 0.0
+				for o in nd["out"]:
+					ps += o["p"]
+				if bad == "" and absf(ps - 1.0) > 1e-9:
+					bad = "%s: node %s outcomes sum to %.12f" % [run["name"], str(id), ps]
+	_check("trace: exported values are the planner's (%d decisions, %d nodes)" % [_trace_runs.size(), n_nodes], bad == "" and _trace_runs.size() > 100, bad)
+	_check("trace: exports stay under 300 nodes (largest %d)" % biggest, biggest <= 300)
+
+	# DoN, 24.11., t = 165962: the blank at the dealer. Shooting it at himself
+	# lets the dealer heal after the live (2 : 4); at the dealer he acts while
+	# his HP is full (3 : 3). His phone splits the line 50/50, both the same way.
+	var t1 := _traced(_state({"shells": ["blank", "live", "live", "live"], "hp_player": 4, "hp_dealer": 4, "max_hp": 4, "endless": true,
+		"items_player": ["magnifying glass", "cigarettes", "expired medicine", "magnifying glass"],
+		"items_dealer": ["magnifying glass", "burner phone", "adrenaline", "cigarettes", "magnifying glass", "handcuffs", "adrenaline", "magnifying glass"]}), 5)
+	var e1: Dictionary = ex.export_decision(t1["rec"], t1["result"], t1["result"]["action"])
+	var a1: Dictionary = e1["alts"][e1["played"]]
+	var c1: Dictionary = e1["alts"][e1["cmp"]] if e1["cmp"] >= 0 else {}
+	var heal := false
+	var end_p := -1.0
+	for d in e1["diff"].get(str(e1["cmp"]), []):
+		if d["c"] == "dealer_heals" and d["line"] == "b":
+			heal = true
+		if d["c"] == "end":
+			end_p = d["pa"]
+	var out1: Array = e1["n"][a1["line"]]["out"]
+	_check("trace: export example DoN blank at dealer",
+		e1["played"] == e1["best"] and _act_text(a1["a"]) == "shoot dealer" and absf(a1["q"] - 3.53e-4) < 0.006e-4 and absf(a1["t"] - 150.8) < 0.06
+		and not c1.is_empty() and _act_text(c1["a"]) == "shoot self" and absf(c1["q"] - 1.65e-3) < 0.006e-3
+		and e1["n"][a1["end"]]["st"]["hp"] == [3, 3] and e1["n"][c1["end"]]["st"]["hp"] == [2, 4] and heal
+		and out1.size() == 2 and absf(out1[0]["p"] - 0.5) < 1e-6 and out1[1]["same"] == 0
+		and absf(end_p - 1.0) < 1e-6,
+		JSON.stringify(e1).substr(0, 3000))
+
+	# DoN, 24.11., t = 566808: every line wins for sure; the live at himself is
+	# 6 s faster (the dealer does not smoke his cigarette first).
+	var t2 := _traced(_state({"shells": ["live", "live", "blank", "blank"], "hp_player": 3, "hp_dealer": 3, "max_hp": 3, "endless": true,
+		"items_player": ["expired medicine", "burner phone", "magnifying glass", "magnifying glass", "handcuffs", "inverter"],
+		"items_dealer": ["inverter", "cigarettes", "inverter", "expired medicine", "handsaw", "burner phone"]}), 2)
+	var e2: Dictionary = ex.export_decision(t2["rec"], t2["result"], t2["result"]["action"])
+	var zero_q := 0
+	for alt in e2["alts"]:
+		if alt["q"] == 0.0:
+			zero_q += 1
+	_check("trace: export example certain win faster", _act_text(e2["alts"][e2["played"]]["a"]) == "shoot self" and zero_q >= 3 and "safe_faster" in e2["badges"]
+		and "near_equal" in e2["badges"], "%s %s" % [str(e2["badges"]), JSON.stringify(e2["alts"])])
+
+	# v0.6.7, final showdown, t = 88699: the handcuffs keep the dealer from
+	# smoking (6 : 4 instead of 6 : 5). The runner-up (a cigarette at full HP,
+	# then the same) is only 0.2 points worse, but the move to compare is the
+	# shot (1.6 points): no "fast gleich gut" badge.
+	var t5 := _traced(_state({"shells": ["live", "blank"], "hp_player": 6, "hp_dealer": 6, "max_hp": 6, "final_showdown": true, "sawed": true,
+		"items_player": ["handcuffs", "cigarettes", "handcuffs"], "items_dealer": ["cigarettes", "magnifying glass", "beer", "magnifying glass"]}), 4)
+	var e5: Dictionary = ex.export_decision(t5["rec"], t5["result"], t5["result"]["action"])
+	_check("trace: export badge near_equal compares with the comparison move", _act_text(e5["alts"][e5["played"]]["a"]) == "item handcuffs"
+		and e5["cmp"] >= 0 and _act_text(e5["alts"][e5["cmp"]]["a"]) == "shoot dealer" and not "near_equal" in e5["badges"], "%s cmp %d" % [str(e5["badges"]), e5["cmp"]])
+	# "Sieg sicher, nur schneller" says both ways practically never lose: the
+	# same risk alone (a no-op first, then the same plan) is not enough.
+	var b_risky: Array = ex._badges([{"v": 500.0, "q": 0.25, "t": 30.0, "est": false}, {"v": 499.8, "q": 0.25, "t": 40.0, "est": false}], 0, 1, -1000.0)
+	var b_safe: Array = ex._badges([{"v": 999.4, "q": 0.0, "t": 30.0, "est": false}, {"v": 999.2, "q": 0.0, "t": 40.0, "est": false}], 0, 1, -1000.0)
+	_check("trace: export badge safe_faster needs a practically certain win", not "safe_faster" in b_risky and "safe_faster" in b_safe, "%s | %s" % [str(b_risky), str(b_safe)])
+	# The bot taking the dealer's magnifier with adrenaline is not the bot using
+	# up its own one.
+	var c_steal: Dictionary = ex._code({"who": "bot", "kind": "steal", "item": "magnifying glass"})
+	var c_own: Dictionary = ex._code({"who": "bot", "kind": "item", "item": "burner phone"})
+	_check("trace: export codes a stolen magnifier apart from an own one", c_steal.get("c", "") == "bot_steals" and c_own.get("c", "") == "discard",
+		"%s | %s" % [str(c_steal), str(c_own)])
+
+	# The first decision of the v0.6.7 recording: the blank at himself; at the
+	# dealer instead, the dealer's coin flip splits the line 50/50.
+	var log67 := FileAccess.open(_root.path_join("testdata/playtests/2026-11-24_autoplay-v0.6.7_normal_x4_actions.jsonl"), FileAccess.READ)
+	var first: Dictionary = {}
+	while log67 != null and not log67.eof_reached() and first.is_empty():
+		var line := log67.get_line().strip_edges()
+		if line != "":
+			var en = JSON.parse_string(line)
+			if typeof(en) == TYPE_DICTIONARY and en.get("phase") == "player_turn" and en.has("details"):
+				first = en
+	var t3 := _traced(GM.from_snapshot(first["state"]), int(first["state"].get("next_round_items", 0)))
+	var e3: Dictionary = ex.export_decision(t3["rec"], t3["result"], t3["result"]["action"])
+	var i3 := _exp_alt(e3, "shoot dealer")
+	var fork := ""
+	if i3 >= 0:
+		var kinds: Array = []
+		for o in e3["n"][e3["alts"][i3]["line"]]["out"]:
+			var leaf: int = _first_leaf(e3, o["c"])
+			kinds.append([snappedf(o["p"], 0.001), e3["n"][leaf]["kind"] if leaf >= 0 else "?"])
+		kinds.sort()
+		fork = str(kinds)
+	var certain_diff := {}
+	for dd in e3["diff"].get(str(i3), []):
+		if dd["c"] == "certain":
+			certain_diff = dd
+	_check("trace: export example coin flip fork", fork == str([[0.5, "certain"], [0.5, "round_end"]])
+		and e3["n"][e3["alts"][i3]["curve_end"]]["kind"] == "round_end", fork)
+	_check("trace: export names the certain win the coin flip risks", not certain_diff.is_empty() and absf(certain_diff["a"] - 1.0) < 1e-6
+		and absf(certain_diff["b"] - 0.5) < 1e-6, JSON.stringify(e3["diff"]))
+
+	# A heavy logged table (v0.6.4, t = 90061, 13 moves, a budget cut): under
+	# the node cap the played move keeps its detail; the other moves are made
+	# coarser first, so no outcome pile on its most likely path holds half.
+	var log64 := FileAccess.open(_root.path_join("testdata/playtests/2026-11-22_autoplay-v0.6.4_don-target60000_x4_actions.jsonl"), FileAccess.READ)
+	var heavy64: Dictionary = {}
+	while log64 != null and not log64.eof_reached() and heavy64.is_empty():
+		var line := log64.get_line().strip_edges()
+		if line != "":
+			var en = JSON.parse_string(line)
+			if typeof(en) == TYPE_DICTIONARY and int(en.get("t_ms", 0)) == 90061 and en.has("state"):
+				heavy64 = en
+	var t6 := _traced(GM.from_snapshot(heavy64["state"]), int(heavy64["state"].get("next_round_items", 0)))
+	var e6: Dictionary = ex.export_decision(t6["rec"], t6["result"], t6["result"]["action"])
+	var pile := 0.0
+	for id in e6["alts"][e6["played"]]["main"]:
+		var nd: Dictionary = e6["n"][id]
+		if nd["k"] == "act":
+			for o in nd["out"]:
+				if o.get("rare", false):
+					pile = maxf(pile, o["p"])
+	_check("trace: export keeps the played line detailed on a heavy table", e6["n"].size() <= 300 and pile < 0.5,
+		"%d nodes, largest pile %.3f on the played path" % [e6["n"].size(), pile])
+
+	# Heavy table with a fallback search: the alternatives come from it, and
+	# the export stays small.
+	var heavy_full: Array = ["magnifying glass", "handcuffs", "magnifying glass", "burner phone", "handsaw", "magnifying glass", "adrenaline", "adrenaline"]
+	var t4 := _traced(_state({"shells": ["blank", "live", "blank", "live", "live", "blank", "blank"], "hp_player": 4, "hp_dealer": 4, "endless": true,
+		"items_player": heavy_full, "items_dealer": ["expired medicine", "inverter", "beer", "inverter", "cigarettes", "burner phone", "handsaw", "beer"]}), 5)
+	var r4: Dictionary = t4["result"]
+	var e4: Dictionary = ex.export_decision(t4["rec"], r4, r4["action"])
+	var same_alts: bool = e4["alts"].size() >= r4["alternatives"].size()
+	for k in range(r4["alternatives"].size()):
+		same_alts = same_alts and e4["alts"][k]["a"] == r4["alternatives"][k]["action"]
+	_check("trace: export heavy table (fallback %s)" % r4.get("fallback", ""), r4.get("fallback", "") != "" and e4["fallback"] == r4.get("fallback", "")
+		and same_alts and e4["alts"][0]["line"] >= 0 and e4["n"].size() <= 300, "%d nodes | %s" % [e4["n"].size(), JSON.stringify(e4["alts"])])
+
+	# The discard fallback (a cut search on a full table, slots short, here with
+	# a small budget): the bot uses a magnifier first to make room. Its move is
+	# "use it, then the best plan without it": the line runs through the discard
+	# search's root, and the values are the planner's.
+	var t7 := _traced(_state({"shells": ["blank", "blank"], "hp_player": 4, "hp_dealer": 4, "endless": true,
+		"items_player": ["magnifying glass", "handcuffs", "magnifying glass", "burner phone", "handsaw", "magnifying glass", "cigarettes", "beer"],
+		"items_dealer": ["beer", "cigarettes", "handsaw", "handcuffs"]}), 4, 60)
+	var r7: Dictionary = t7["result"]
+	var e7: Dictionary = ex.export_decision(t7["rec"], r7, r7["action"], {"raw": true})
+	var a7: Dictionary = e7["alts"][e7["played"]] if e7["played"] >= 0 else {}
+	var g7: Dictionary = e7["goal"]
+	var bad7 := ""
+	var through_dec := false
+	if a7.is_empty() or a7["line"] < 0:
+		bad7 = "no line"
+	else:
+		for id in a7["main"]:
+			var nd: Dictionary = e7["n"][id]
+			through_dec = through_dec or nd["k"] == "dec"
+			if bad7 == "" and absf(nd["v"] - (g7["d"] + (g7["win"] - g7["d"]) * (1.0 - nd["q"]) - g7["w"] * nd["t"])) > 1e-6:
+				bad7 = "node %s %s v %.6f q %.9f t %.3f" % [str(id), nd["k"], nd["v"], nd["q"], nd["t"]]
+	_check("trace: export discard fallback (magnifier first)", r7.get("fallback", "") == "discard" and e7["fallback"] == "discard"
+		and e7["played"] == e7["best"] and a7.get("a", {}) == r7["action"] and absf(a7.get("v", 0.0) - r7["value"]) < 1e-6 and through_dec and bad7 == "",
+		"%s | fallback %s | %s" % [bad7, str(r7.get("fallback", "")), JSON.stringify(e7["alts"]).substr(0, 600)])
+
+
+## The first leaf ("end" node) below exported node `id`, along the best moves.
+func _first_leaf(e: Dictionary, id: int) -> int:
+	for i in range(40):
+		if id < 0 or not e["n"].has(id):
+			return -1
+		var nd: Dictionary = e["n"][id]
+		match nd["k"]:
+			"end":
+				return id
+			"dec":
+				id = nd["best"]
+			"act":
+				id = nd["out"][0].get("c", -1)
+	return -1
+
+
+const EVENT_KINDS := ["shot", "item", "steal", "coin", "phone", "skip", "wire", "round_end"]
+
+
+## The explainer turns the outcome logs into events by playing them on the
+## state: that must reach exactly the state the search reached. And the
+## unmerged ways of the dealer's turns add up to DealerModel.resolve().
+func _trace_event_tests() -> void:
+	var Events = load(_root.path_join("tools/explain/events.gd"))
+	if Events == null:
+		_check("trace: events script exists", false, "tools/explain/events.gd missing")
+		return
+	var ev = Events.new(GM, DM)
+	var n := 0
+	var bad := ""
+	for i in range(0, _trace_runs.size(), 2):
+		var run: Dictionary = _trace_runs[i]
+		for sr in run["rec"].searches:
+			for act in sr["actions"]:
+				for out in act["outcomes"]:
+					var rp = ev.replay(act["state"], out["o_log"] + out["r_log"])
+					n += 1
+					if bad != "":
+						continue
+					var ok: bool = typeof(rp) == TYPE_DICTIONARY and GM.comparable(rp["state"]) == GM.comparable(out["state"]) and rp["state"]["result"] == out["state"]["result"]
+					if ok:
+						for e in rp["events"]:
+							ok = ok and e.get("kind", "") in EVENT_KINDS and e.has("who")
+					if not ok:
+						bad = "%s: %s %s\n    want %s %s\n    got  %s" % [run["name"], str(act["action"]), str(out["o_log"] + out["r_log"]),
+							JSON.stringify(GM.comparable(out["state"])), out["state"]["result"], str(rp)]
+	_check("trace: event replay reaches the searched states (%d outcomes)" % n, bad == "" and n > 1000, bad)
+
+	# Dealer turns of the unit tests: the beer bug, cuffs-beer-cigs (two coin
+	# flip ways into one state), coin flips at 1 HP, the final showdown wire,
+	# the dealer cuffing the player.
+	var dstates: Array = [
+		_state({"shells": ["live", "blank", "live", "blank", "live", "blank"], "hp_player": 6, "hp_dealer": 3, "max_hp": 6, "final_showdown": true,
+			"items_player": ["cigarettes", "cigarettes", "handcuffs", "handcuffs"],
+			"items_dealer": ["beer", "handsaw", "magnifying glass", "magnifying glass", "handsaw", "handsaw", "beer", "magnifying glass"],
+			"dealer_breaks_next": true, "turn": "dealer"}),
+		_state({"shells": ["blank", "blank", "live"], "hp_player": 4, "hp_dealer": 2, "items_player": ["handcuffs", "magnifying glass", "handcuffs"],
+			"items_dealer": ["handcuffs", "beer", "cigarettes", "handcuffs"], "turn": "dealer"}),
+		_state({"shells": ["live", "blank"], "hp_dealer": 1, "turn": "dealer"}),
+		_state({"shells": ["live", "blank", "blank"], "hp_player": 3, "max_hp": 6, "final_showdown": true, "turn": "dealer"}),
+		_state({"shells": ["blank", "blank", "live", "blank"], "items_dealer": ["handcuffs"], "turn": "dealer"}),
+	]
+	var bad_p := ""
+	var shared := 0
+	for di in range(dstates.size()):
+		var s: Dictionary = dstates[di]
+		var paths: Array = ev.dealer_paths(s)
+		var total := 0.0
+		var per_key := {}
+		for p in paths:
+			total += p["p"]
+			var k := JSON.stringify(GM.comparable(p["state"])) + str(p["state"]["result"])
+			per_key[k] = per_key.get(k, 0) + 1
+			var rp = ev.replay(s, p["log"])
+			if bad_p == "" and GM.comparable(rp["state"]) != GM.comparable(p["state"]):
+				bad_p = "state %d: replay of %s" % [di, str(p["log"])]
+		if bad_p == "" and absf(total - 1.0) > 1e-9:
+			bad_p = "state %d: paths sum to %.12f" % [di, total]
+		for o in DM.resolve(s):
+			var k := JSON.stringify(GM.comparable(o["state"])) + str(o["state"]["result"])
+			if bad_p == "" and not per_key.has(k):
+				bad_p = "state %d: no way into %s" % [di, k]
+			if di == 1 and per_key.get(k, 0) >= 2:
+				shared += 1
+	_check("trace: dealer_paths sum to resolve", bad_p == "" and shared >= 1, bad_p + (" (no two ways into one state for cuffs-beer-cigs)" if shared == 0 else ""))
+
+
+## States for the trace tests: every logged decision of the recordings with up
+## to 1500 nodes, the first two logged decisions with a budget cut, two of the
+## heavy tables of _planner_tests (budget cuts and fallback searches; each table
+## costs about 10 s with and without trace) and random states made like the
+## property test's.
+func _trace_cases() -> Array:
+	var cases: Array = []
+	var cut_cases := 0
+	var dir := _root.path_join("testdata/playtests")
+	for f in DirAccess.get_files_at(dir):
+		if not (f.contains("autoplay") and f.contains("actions") and f.ends_with(".jsonl")):
+			continue
+		var file := FileAccess.open(dir.path_join(f), FileAccess.READ)
+		while not file.eof_reached():
+			var line := file.get_line().strip_edges()
+			if line == "":
+				continue
+			var e = JSON.parse_string(line)
+			if typeof(e) != TYPE_DICTIONARY or e.get("phase") != "player_turn" or not e.has("details") or not e.has("state"):
+				continue
+			var d: Dictionary = e["details"]
+			var cut: bool = bool(d.get("approximate", false))
+			if cut and cut_cases < 2:
+				cut_cases += 1
+			elif cut or int(d.get("nodes", 0)) > 1500:
+				continue
+			cases.append({"name": "%s t=%d" % [f, int(e["t_ms"])], "state": GM.from_snapshot(e["state"]), "next": int(e["state"].get("next_round_items", 0))})
+	# The heavy DoN tables of _planner_tests (fallback searches keep / discard).
+	var heavy_full: Array = ["magnifying glass", "handcuffs", "magnifying glass", "burner phone", "handsaw", "magnifying glass", "adrenaline", "adrenaline"]
+	var heavy_dealer: Array = ["expired medicine", "inverter", "beer", "inverter", "cigarettes", "burner phone", "handsaw", "beer"]
+	for hc in [["BLBLLBB", 4, 4]]:
+		var hshells: Array = []
+		for ch in hc[0]:
+			hshells.append("live" if ch == "L" else "blank")
+		cases.append({"name": "heavy %s %d/%d" % hc, "next": 5, "state": _state({"shells": hshells, "hp_player": hc[1], "hp_dealer": hc[2], "endless": true,
+			"items_player": heavy_full.duplicate(), "items_dealer": heavy_dealer.duplicate()})})
+	for items in [heavy_full]:
+		cases.append({"name": "heavy won DoN round %d items" % items.size(), "next": 5, "state": _state({"shells": ["blank", "live", "blank", "blank", "live", "blank", "live"],
+			"endless": true, "items_player": items.duplicate(), "items_dealer": heavy_dealer.duplicate()})})
+	var max_n := {"handsaw": 8, "handcuffs": 8, "beer": 8, "cigarettes": 2, "magnifying glass": 8}
+	var max_d := {"handsaw": 3, "magnifying glass": 3, "beer": 2, "cigarettes": 1, "handcuffs": 1, "expired medicine": 1, "burner phone": 1, "adrenaline": 2, "inverter": 8}
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 20261125
+	for i in range(100):
+		var don: bool = i % 3 != 0
+		var maxima: Dictionary = max_d if don else max_n
+		var shells: Array = []
+		for k in range(rng.randi_range(2, 6)):
+			shells.append("live" if rng.randf() < 0.5 else "blank")
+		var max_hp: int = rng.randi_range(2, 4)
+		var ip: Array = []
+		for k in range(rng.randi_range(0, 7)):
+			var it := _pick_item(rng, maxima, ip)
+			if it != "":
+				ip.append(it)
+		var idl: Array = []
+		for k in range(rng.randi_range(0, 6)):
+			var it := _pick_item(rng, maxima, idl)
+			if it != "":
+				idl.append(it)
+		cases.append({"name": "random %d" % i, "next": rng.randi_range(0, 5), "state": _state({"shells": shells, "hp_player": rng.randi_range(1, max_hp),
+			"hp_dealer": rng.randi_range(1, max_hp), "max_hp": max_hp, "endless": don, "items_player": ip, "items_dealer": idl})})
+	return cases
+
+
+## The planner decides exactly the same with the trace recorder attached
+## (it only observes), and the recorder sees the whole search.
+func _trace_recorder_tests() -> void:
+	var Recorder = load(_root.path_join("tools/explain/trace_recorder.gd"))
+	if Recorder == null or not "trace" in Planner.new():
+		_check("trace: recorder script and planner hook exist", false, "tools/explain/trace_recorder.gd or Planner.trace missing")
+		return
+	var cases := _trace_cases()
+	var t0 := Time.get_ticks_msec()
+	var n := 0
+	var cuts := 0
+	var fallbacks := 0
+	var mism := ""
+	var bad_rec := ""
+	var slow: Array = []
+	for c in cases:
+		var tc := Time.get_ticks_msec()
+		var pa = Planner.new()
+		pa.next_round_items = c["next"]
+		var ra: Dictionary = pa.best_action(c["state"])
+		var pb = Planner.new()
+		pb.next_round_items = c["next"]
+		var rec = Recorder.new(pb)
+		pb.trace = rec
+		var rb: Dictionary = pb.best_action(c["state"])
+		pb.trace = null
+		n += 1
+		if rb["approximate"]:
+			cuts += 1
+		if rb.get("fallback", "") != "":
+			fallbacks += 1
+		if mism == "" and not (ra["action"] == rb["action"] and ra["value"] == rb["value"] and ra["alternatives"] == rb["alternatives"]
+				and ra["nodes"] == rb["nodes"] and ra["approximate"] == rb["approximate"] and ra.get("fallback", "") == rb.get("fallback", "")):
+			mism = "%s:\n    without %s\n    with    %s" % [c["name"], str(ra), str(rb)]
+		var why := _trace_rec_problem(rec, rb)
+		if bad_rec == "" and why != "":
+			bad_rec = "%s: %s" % [c["name"], why]
+		if rb["nodes"] <= 3000 and _trace_runs.size() < 400:
+			_trace_runs.append({"name": c["name"], "state": c["state"], "next": c["next"], "planner": pb, "rec": rec, "result": rb})
+		slow.append([Time.get_ticks_msec() - tc, c["name"]])
+	slow.sort()
+	slow.reverse()
+	print("  trace: %d states (%d with a budget cut, %d fallback searches) with and without trace in %d ms, slowest %s" % [
+		n, cuts, fallbacks, Time.get_ticks_msec() - t0, str(slow.slice(0, 6))])
+	_check("trace: same decisions with and without trace (%d states)" % n, mism == "" and n > 500 and cuts > 0 and fallbacks > 0, mism)
+	_check("trace: recorder sees the search", bad_rec == "", bad_rec)
+
+
+## What is wrong with a recorder after best_action() ("" = nothing): one search
+## without a fallback, two or three with one (three when magnifier / phone were
+## used up first); without a fallback the root actions' totals are the values
+## of the alternatives; every outcome's child is a finished node of its search.
+func _trace_rec_problem(rec, result: Dictionary) -> String:
+	var fb: String = result.get("fallback", "")
+	var count: int = rec.searches.size()
+	if (fb == "" and count != 1) or (fb != "" and not count in [2, 3]) or (fb == "discard" and count != 3):
+		return "%d searches with fallback '%s'" % [count, fb]
+	if fb == "":
+		var sr: Dictionary = rec.searches[0]
+		if sr["roots"].size() != result["alternatives"].size():
+			return "%d root actions, %d alternatives" % [sr["roots"].size(), result["alternatives"].size()]
+		for id in sr["roots"]:
+			var act: Dictionary = sr["actions"][id]
+			var found := false
+			for alt in result["alternatives"]:
+				if alt["action"] == act["action"] and alt["value"] == act["total"]:
+					found = true
+			if not found:
+				return "root %s total %.4f is no alternative" % [str(act["action"]), act["total"]]
+	for sr in rec.searches:
+		for act in sr["actions"]:
+			for o in act["outcomes"]:
+				if o["state"]["result"] != "":
+					if o["child"] != -1:
+						return "an end state has a child"
+					continue
+				if o["child"] < 0 or o["child"] >= sr["nodes"].size() or sr["nodes"][o["child"]]["value"] == null:
+					return "outcome of %s has no finished child" % str(act["action"])
+		for node in sr["nodes"]:
+			if node["value"] == null:
+				return "unfinished node"
+			if node["cut"] and not node["shot"] and node["shot_ref"] < 0:
+				return "cut node without its shots-only node"
+	return ""
+
+
+## round_end_terms() splits the round end curve into its terms (the explainer
+## shows them as bars): in every stage they add up to the logit of
+## batch_win_chance(), whatever the HP, items, handout and wires.
+func _trace_curve_tests() -> void:
+	# The game exe's release build returns null for a missing method and
+	# crashes on null in a typed variable, so check first.
+	if not Planner.new().has_method("round_end_terms"):
+		_check("trace: planner has round_end_terms()", false, "missing in shared/planner.gd")
+		return
+	var item_sets: Array = [[], [GM.ITEM_HANDCUFFS, GM.ITEM_BEER], [GM.ITEM_HANDSAW, GM.ITEM_HANDSAW, GM.ITEM_CIGARETTES, GM.ITEM_MAGNIFIER]]
+	var stages: Array = [
+		["normal", {"max_hp": 2}], ["batch2", {"max_hp": 4}],
+		["final_showdown", {"max_hp": 6, "final_showdown": true}], ["don", {"max_hp": 4, "endless": true}]]
+	var n := 0
+	var bad := ""
+	for st_def in stages:
+		var mx: int = st_def[1]["max_hp"]
+		for nxt in [0, 2, 4]:
+			var pl = Planner.new()
+			pl.next_round_items = nxt
+			for hp in range(1, mx + 1):
+				for hd in range(1, mx + 1):
+					for ip in item_sets:
+						for idl in item_sets:
+							for wire in ([false, true] if st_def[0] == "final_showdown" else [false]):
+								var over: Dictionary = st_def[1].duplicate()
+								over.merge({"shells": [], "hp_player": hp, "hp_dealer": hd, "items_player": ip.duplicate(), "items_dealer": idl.duplicate(),
+									"wire_player": wire, "wire_dealer": wire, "result": "round_over"})
+								var st := _state(over)
+								var r: Dictionary = pl.round_end_terms(st)
+								var z := 0.0
+								for t in r["terms"]:
+									z += t[1]
+								n += 1
+								var p_ref: float = pl.batch_win_chance(st)
+								if bad == "" and not (r["stage"] == st_def[0] and absf(z - r["z"]) < 1e-9 and absf(1.0 / (1.0 + exp(-z)) - p_ref) < 1e-9
+										and absf(r["p"] - p_ref) < 1e-12 and absf(r["rest"] - Planner.rest_seconds(st)) < 1e-9):
+									bad = "%s hp %d v %d next %d P:%s D:%s wire %s: %s (P %.9f)" % [st_def[0], hp, hd, nxt, str(ip), str(idl), str(wire), str(r), p_ref]
+	_check("trace: round_end_terms reproduce batch_win_chance (%d states)" % n, bad == "" and n > 2000, bad)
+	# The example from the design (DoN, 3 : 3, next handout 5): own handout
+	# +5.706, the dealer's items -1.462, the player's HP +4.486, z 7.948.
+	var pl_d = Planner.new()
+	pl_d.next_round_items = 5
+	var ex := _state({"shells": [], "hp_player": 3, "hp_dealer": 3, "max_hp": 4, "endless": true, "result": "round_over",
+		"items_player": [GM.ITEM_MAGNIFIER, GM.ITEM_MEDICINE, GM.ITEM_MAGNIFIER],
+		"items_dealer": [GM.ITEM_MAGNIFIER, GM.ITEM_ADRENALINE, GM.ITEM_CIGARETTES, GM.ITEM_MAGNIFIER, GM.ITEM_ADRENALINE, GM.ITEM_MAGNIFIER]})
+	var rex: Dictionary = pl_d.round_end_terms(ex)
+	var tv := {}
+	for t in rex["terms"]:
+		tv[t[0]] = t[1]
+	_check("trace: round_end_terms DoN example (3 : 3, next 5)",
+		absf(float(tv.get("own:handout", INF)) - 5.706) < 0.001 and absf(float(tv.get("dealer:items", INF)) + 1.462) < 0.001
+		and absf(float(tv.get("hp", INF)) - 4.486) < 0.001 and absf(rex["z"] - 7.948) < 0.001, str(rex))
