@@ -6,6 +6,8 @@
 > This repository contains **no game code and no game assets**: no decompiled scripts, scenes, textures, audio or game executables. The mods only read and call the game at runtime, and `shared/game_model.gd` / `shared/dealer_model.gd` are independent implementations of the game's observable rules, written for this project.
 > You need your own copy of the game. The Mod Loader is not included either; set it up yourself from its official release.
 
+How the code works, with diagrams: [docs/](docs/README.md) ([architecture](docs/architecture.md), [planner](docs/planner.md), [game model](docs/game-model.md), [tools](docs/tools.md)).
+
 ## Mods
 
 | Mod | Status | What it does |
@@ -65,6 +67,7 @@ tools/explain.ps1          explains the bot's decisions as a web page (see Expla
 tools/explain/             the explainer: trace recorder, events, export, page (viewer.*)
 tools/build_mod.ps1        packs the mods into build/<Namespace>-<Name>.zip, -Install copies them into the game
 testdata/playtests/        recorded games (see testdata/README.md)
+docs/                      how the code works, with diagrams (start at docs/README.md)
 build/                     build output (ignored)
 ```
 
