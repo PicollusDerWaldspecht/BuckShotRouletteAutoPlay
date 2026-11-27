@@ -1,6 +1,6 @@
 # Planner: how the bot picks a move
 
-This doc explains how [shared/planner.gd](../shared/planner.gd) picks the bot's next move: what the search knows and what it treats as chance, how it searches the current round, how it scores a round end, and how it stays inside its node budget. Read it before you change the search, the round end scoring or the rules for which moves are searched. The rules and the dealer the search plays against are in [game model](game-model.md), the way the mod reaches the planner is in [architecture](architecture.md), and the summary for users is in [README: Bots](../README.md#bots-autoplay-inputtest).
+This doc explains how [shared/planner.gd](../shared/planner.gd) picks the bot's next move: what the search knows and what it treats as chance, how it searches the current round, how it scores a round end, and how it stays inside its node budget. Read it before you change the search, the round end scoring or the rules for which moves are searched. The rules and the dealer the search plays against are in [game model](game-model.md), the way the mod reaches the planner is in [architecture](architecture.md), and the summary for users is in [README: How the bot decides](../README.md#how-the-bot-decides). The fitted values of the current version are listed in [The current fit in numbers](#the-current-fit-in-numbers).
 
 ## Entry point
 
@@ -92,7 +92,7 @@ Any other round end is worth `round_end_value(s) = D + (WIN - D) * batch_win_cha
 - `item_score()` counts the items of both sides with `item_values`, each further copy of a type at `weights["item_decay"]` times the one before and the dealer's times `weights["dealer_items"]`, plus both sides' next handout (the player's times `weights["next_handout"]`, the dealer's times `weights["dealer_items"]` and `weights["dealer_handout"]`, so it counts against us): every item that will fit is worth an average draw from that side's pool (`expected_draw_value()`: uniform over the types below their maximum).
 - `item_logit()` gives every item type a value of its own in logit units (`ROUND_END_FIT["batch2"]["player"]` and `["dealer"]`): cigarettes have one value while they can still heal missing HP and another when they cannot, further handcuffs and saws count `ITEM_COPY_DECAY` times the one before, and the next handout is the exact expectation of its draws.
 
-`rest_seconds(s)` is the game time from the round end to the end of the batch: `REST_FS` by the dealer's HP in the final showdown, `REST_B2` by his HP in batch 2, the fixed `REST_SECONDS` (90 s) in batch 1 and Double or Nothing. A test checks that it is never shorter than `NEXT_ROUND_WIN_SECONDS`, so a certain win always scores above a round end that is almost one. How the curves and the rest times are fitted (`calib`, `cvar`, `calibfit` in [tests/simulate.gd](../tests/simulate.gd)) is in [README: Tests and simulation](../README.md#tests-and-simulation) and in the comments above `ROUND_END_FIT`, `REST_FS` and `REST_B2`.
+`rest_seconds(s)` is the game time from the round end to the end of the batch: `REST_FS` by the dealer's HP in the final showdown, `REST_B2` by his HP in batch 2, the fixed `REST_SECONDS` (90 s) in batch 1 and Double or Nothing. A test checks that it is never shorter than `NEXT_ROUND_WIN_SECONDS`, so a certain win always scores above a round end that is almost one. How the curves and the rest times are fitted (`calib`, `cvar`, `calibfit` in [tests/simulate.gd](../tests/simulate.gd)) is in [tools: Mode details](tools.md#mode-details) and in the comments above `ROUND_END_FIT`, `REST_FS` and `REST_B2`; their current values are in [The current fit in numbers](#the-current-fit-in-numbers).
 
 ```mermaid
 flowchart TD
@@ -107,7 +107,7 @@ flowchart TD
     FS & B2 & B1 & DON --> VAL
 ```
 
-So every leaf is `D + (WIN - D) * P - weights["time"] * T`, with P the chance to win the batch (1 for `dealer_dead` and a certain win, 0 for a death) and T game seconds. A node value is a probability-weighted sum of such leaves minus the time of the moves on the way, so it has the same form: maximising it maximises the chance to win the batch, with time as a small cost. The explainer shows P and T at every node this way ([README: Explainer](../README.md#explainer)).
+So every leaf is `D + (WIN - D) * P - weights["time"] * T`, with P the chance to win the batch (1 for `dealer_dead` and a certain win, 0 for a death) and T game seconds. A node value is a probability-weighted sum of such leaves minus the time of the moves on the way, so it has the same form: maximising it maximises the chance to win the batch, with time as a small cost. The explainer shows P and T at every node this way ([tools: Explainer](tools.md#explainer)).
 
 ## Time
 
@@ -133,7 +133,7 @@ So every leaf is `D + (WIN - D) * P - weights["time"] * T`, with P the chance to
 | 4, 5 | a blank at the dealer, a live at himself |
 | 6 | magnifying glass, burner phone |
 
-Fallback (`best_action()`): if the search was cut, the slots are short, the player holds a magnifier or phone and the dealer holds no adrenaline (so only the slots make those items relevant), two smaller searches with `core = true` follow, in which magnifier and phone are never offered: `keep` on the same state, and `discard` on the state without the magnifiers and phones that `_discard_names()` picks for the next handout (by `item_score()`), minus `weights["time"]` times their `ITEM_SECONDS`; it plays the first of those discards. The highest of the three values is played, a later one only if it is higher by more than 0.0001. All three are values of lines the bot can play, so this only replaces a weak bound by a better one.
+Fallback (`best_action()`, for heavy tables such as 3 magnifiers and a phone with the slots short): if the search was cut, the slots are short, the player holds a magnifier or phone and the dealer holds no adrenaline (so only the slots make those items relevant), two searches with `core = true` follow, each on a much smaller tree because magnifier and phone are never offered: `keep` on the same state, and `discard` on the state without the magnifiers and phones that `_discard_names()` picks for the next handout (by `item_score()`), minus `weights["time"]` times their `ITEM_SECONDS`; it plays the first of those discards. The highest of the three values is played, a later one only if it is higher by more than 0.0001. All three are values of lines the bot can play, so this only replaces a weak bound by a better one.
 
 ```mermaid
 flowchart TD
@@ -182,7 +182,7 @@ stateDiagram-v2
 
 After every root move the flag is true, as at a fresh decision, so each root value equals that of a fresh search after the move: the turn-start rule loses nothing (past the node budget the values are still lower bounds, see `approximate`). Tests compare this with a fresh search after each root move and with a reference planner that offers magnifier and phone at every node where they can matter.
 
-Discards for full slots: `slots_short()` is true when the free slots (8 minus the player's items) are fewer than `next_round_items`. The round end value counts every handout item that will fit, so a free slot has value, and the search weighs it against the time and the item it uses up. It may use up its least valuable item, not only a magnifier or phone; in the normal game rarely a beer, which counts for about an HP or more there. When the chosen move is a magnifier or phone and the slots are short, the policy's logged reason starts with "free a slot for the next handout".
+Discards for full slots: `slots_short()` is true when the free slots (8 minus the player's items) are fewer than `next_round_items`. The round end value counts every handout item that will fit, so a free slot has value, and the search weighs it against the time and the item it uses up. It may use up its least valuable item, not only a magnifier or phone, when that does not hurt the round. In the normal game that is rarely a beer: a held beer counts for about an HP or more there, more than a free slot. When the chosen move is a magnifier or phone and the slots are short, the policy's logged reason starts with "free a slot for the next handout".
 
 ## Double or Nothing
 
@@ -194,6 +194,68 @@ With `endless` set, the search differs in these points:
 - the dealer model plays its Double or Nothing rules (coin flips by shell majority, his deduction from the shells and the burner phone, his knowledge reset after a beer), and the items expired medicine, inverter, adrenaline and burner phone occur.
 
 When to double is not the planner's job. At the double-or-nothing question, [shared/bot_driver.gd](../shared/bot_driver.gd) asks `should_double(score, cycles_done, cycles, target)` in [shared/don_rule.gd](../shared/don_rule.gd): with a target (`--autoplay-don-target=N`) the bot doubles while the score is below it, else it doubles until `--autoplay-don-cycles=N` cycles are done (default 1: one cycle, then the money). The header comment explains why the stop is a matter of risk, not of expected value: every doubling almost doubles the expected score, but a death loses everything. `cycles_for_target()` (the cycles to reach a target) and `survival()` (the chance to survive n cycles) are only called by the unit tests.
+
+## The current fit in numbers
+
+These are the values of v0.6.7. They come from `ROUND_END_FIT`, `ITEM_COPY_DECAY`, `REST_B2`, `REST_FS`, `REST_SECONDS` and the time constants (`SHOT_SECONDS`, `ITEM_SECONDS`, `DEALER_ITEM_SECONDS`, `NEXT_ROUND_WIN_SECONDS`) in [shared/planner.gd](../shared/planner.gd), and they change when the curves are refitted or the times are measured again. The comments above `ROUND_END_FIT`, `REST_FS`, `REST_B2` and `NEXT_ROUND_WIN_SECONDS` hold the data and the checks behind them; the action times are measured in the recorded games, and `REST_SECONDS` is a fixed estimate (a round change and at least one more round). Item values are in logit units of `batch_win_chance()`; a value in HP is the logit value divided by the stage's slope for the player's HP.
+
+### Where the values come from
+
+The batch 2 and final showdown entries of `ROUND_END_FIT`, `REST_B2` and `REST_FS` come from pooled `calib` and `cvar` runs, the Double or Nothing and batch 1 entries from `calib` runs only; all are fitted with `calibfit` ([tools: Mode details](tools.md#mode-details)). Refit after changing the item weights or the play.
+
+| Stage | Fitted on |
+|---|---|
+| batch 2 (v0.6.7) | calib and cvar runs of v0.6.4 to v0.6.6; its level and rest times from the games of the curve's first version |
+| final showdown | unchanged since v0.6.6. calibfit prints a per-type final showdown too, which is not used: it misjudges 1-HP round ends with few useful items |
+| Double or Nothing, batch 1 | unchanged since v0.6.5 |
+
+### Batch 2
+
+The curve counts the player's HP (1.37 logit per HP), the dealer's HP as a table and every item type on both sides with a value of its own, measured as what one item more or less does to the batch outcome (paired variants of the same round end, `cvar`):
+
+| Item | The player's | The dealer's |
+|---|---|---|
+| handcuffs, the first pair | 4.8, about 3.5 HP, the most: with the shells known, skipping a dealer turn is strong | -0.4 |
+| beer | 1.8, about 1.3 HP | +0.1, slightly for us: he racks shells he does not know |
+| cigarettes | 1.5, about 1.1 HP, while they can still heal missing HP; 1.2 when they cannot | -0.6 |
+| handsaw, the first | 0.9, about 0.7 HP | -1.1, his strongest item |
+| magnifying glass | 0: it only takes a slot, and the slot counts through the next handout | -0.4 |
+
+- A second pair of handcuffs or a second saw counts a tenth of the first (`ITEM_COPY_DECAY` 0.1), every further copy a tenth of the one before.
+- The dealer's items count against us by type: his saw most, then his cigarettes, then his handcuffs and magnifier; his beers count slightly for us.
+- The next handout counts in the same units: every item that will fit is drawn from that side's pool (uniform over item types below their maximum), and its value is what those draws add on average.
+- The dealer's HP: 0 at 2 HP and below, -1.69 at 3 HP, -2.68 at 4 HP. A saw doubles a live, so the steps are uneven.
+- The rest of the batch (`REST_B2`), by the dealer's HP: about 70 / 120 / 160 s against 2 / 3 / 4 HP (68.7 / 119.5 / 158.9 s). Leaving him on more HP costs the time he still takes.
+
+### Final showdown
+
+The curve counts the player's HP, the dealer's HP as a table, `item_score()` and the player's beers.
+
+- The dealer's HP: 0 at 3 HP and below, -0.83 at 4 HP, -2.24 at 5 HP, -2.55 at 6 HP. There he is beaten at 2 HP (his wire) and a saw doubles a live, so a dealer on 6 HP is about as hard to beat as one on 5, and from 4 to 5 HP is the big step. At 1 HP, 5 -> 6 dealer HP costs 0.04 of the batches and 4 -> 5 0.22 in paired rollouts (the curve: 0.05 and 0.23), so the bot does not risk the round to bring him below 6 HP.
+- The rest of the batch (`REST_FS`), by the dealer's HP: about 75 / 105 / 175 / 210 s against 3 / 4 / 5 / 6 HP (76.4 / 104.5 / 174.2 / 210.0 s), with the same uneven steps.
+
+### Batch 1 and Double or Nothing
+
+Batch 1 (no items) and Double or Nothing keep the curve over the player's HP, the dealer's HP (linear), `item_score()` and the player's beers, and a fixed 90 s (`REST_SECONDS`) for the rest of the batch. In Double or Nothing the beer term is worth about 0.5 HP.
+
+### Risky lines
+
+- A death risk inside the round is weighed against the real chance of the safe line: a round end on 2 of 4 HP still wins most batches, in Double or Nothing without items about 97 / 93 / 81 % against a dealer on 2 / 3 / 4 HP (`ROUND_END_FIT["don"]`).
+- So an HP gamble that lowers that chance is left alone: expired medicine at 2 of 4 HP (4 or 1 HP, 0.5 each). Planner tests check that this gamble wins the batch less often than staying at 2 HP, and that the bot does not take it in the last own turn of a round.
+
+### Action times
+
+Measured in the recorded games:
+
+| Action | Game seconds |
+|---|---|
+| a shot, player or dealer (`SHOT_SECONDS`) | 10.5 |
+| a player item (`ITEM_SECONDS`) | inverter 5.2, handcuffs 6.0, handsaw 6.3, magnifying glass 6.6, cigarettes 6.8, expired medicine 7.0, beer 7.5, adrenaline 7.5, burner phone 8.0 |
+| a steal | adrenaline plus the stolen item |
+| a dealer item (`DEALER_ITEM_SECONDS`) | 6 |
+| from a certain-win round end to the dealer's death in the next round (`NEXT_ROUND_WIN_SECONDS`) | 50, the median of 40 round changes in the recordings (24 to 79 s) |
+
+At `weights["time"]` = 0.02 points per second, one percent of batch win chance is worth 1000 s in the normal game and 2000 s in Double or Nothing ([Time](#time)).
 
 ## Trace hooks
 

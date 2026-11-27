@@ -1,6 +1,6 @@
 # Architecture: how the mods run in the game
 
-This page shows how the three mods are put together from `mods/` and `shared/`, and how a bot plays inside the running game: how [shared/bot_driver.gd](../shared/bot_driver.gd) follows the scenes, how it tells which input the game waits for, and what happens between reading the state and writing one log line. Read it before you change the driver, the state reader or a policy, or when a bot stops on some screen. Usage is in the [README](../README.md), the folder layout in [README: Layout](../README.md#layout); the search is in [planner](planner.md), the rules model in [game model](game-model.md), tests and offline tools in [tools](tools.md).
+This page shows how the three mods are put together from `mods/` and `shared/`, and how a bot plays inside the running game: how [shared/bot_driver.gd](../shared/bot_driver.gd) follows the scenes, how it tells which input the game waits for, and what happens between reading the state and writing one log line. Read it before you change the driver, the state reader or a policy, or when a bot stops on some screen. Usage is in the [README](../README.md), the folder layout in [README: Repository layout](../README.md#repository-layout); the search is in [planner](planner.md), the rules model in [game model](game-model.md), tests and offline tools in [tools](tools.md).
 
 ## The three mods
 
@@ -209,7 +209,7 @@ The driver reads its options in `_ready()` from `OS.get_cmdline_user_args()`, th
 | F10 | key press, no echo | switch between 1x and the fast speed, `DEFAULT_FAST_SPEED` if none was given (`speed` line) |
 | F8 | StateLogger only | write the full current state to the ModLoader log |
 
-In the test's batch, `_test_decision()` replaces the policy with a shot at itself and `shoot_choice` aims at `self`; the step is done when `main.tscn` is left or reloaded. At the `double_or_nothing` question the driver counts the won cycle, reads the score from the round manager's `endscore` and asks `should_double()` in `don_rule.gd`; without DoN it takes the money. Taking the money uploads the score to the Steam leaderboard when Steam is running, see [README: Bots](../README.md#bots-autoplay-inputtest).
+In the test's batch, `_test_decision()` replaces the policy with a shot at itself and `shoot_choice` aims at `self`; the step is done when `main.tscn` is left or reloaded. At the `double_or_nothing` question the driver counts the won cycle, reads the score from the round manager's `endscore` and asks `should_double()` in `don_rule.gd`; without DoN it takes the money. Taking the money uploads the score to the Steam leaderboard when Steam is running, see [README: Close Steam before playing](../README.md#close-steam-before-playing).
 
 ## Build and install
 

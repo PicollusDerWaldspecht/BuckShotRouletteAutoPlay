@@ -5,7 +5,7 @@ These pages explain how the code works, with diagrams, for anyone who wants to u
 | Page | Read it to learn |
 |---|---|
 | [Architecture](architecture.md) | how the three mods are built from `mods/` and `shared/`, how a bot follows the game's scenes and input phases, and what one decision looks like from reading the state to the log line |
-| [Planner](planner.md) | how the bot picks a move: the Expectimax search over the current round, how a round end is scored, what time costs, the node budget and the fallback searches |
+| [Planner](planner.md) | how the bot picks a move: the Expectimax search over the current round, how a round end is scored, what time costs, the node budget and the fallback searches, and the current fit in numbers |
 | [Game model](game-model.md) | the rules as the bot models them: batches and rounds, the turn loop with handcuffs, the items, the dealer's decisions and the state Dictionary |
 | [Tools](tools.md) | the headless tests, the recorded games and how they are replayed, the simulator's modes, the explainer, and how to check a change to the planner |
 
@@ -54,4 +54,4 @@ The bot reads the game state through `state_reader.gd` and acts through the game
 
 ## Keeping the docs current
 
-The pages name files, functions and constants instead of line numbers, and they leave out numbers that change with every version. When a change makes a statement or a diagram wrong, fix the page in the same change.
+The pages name files, functions and constants instead of line numbers, and they leave out numbers that change with every version, except where a section lists them on purpose: [The current fit in numbers](planner.md#the-current-fit-in-numbers) holds the fitted values of the current version and has to follow every refit. When a change makes a statement or a diagram wrong, fix the page in the same change.
