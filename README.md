@@ -214,10 +214,15 @@ build/                     build output (ignored)
 How the code works, with diagrams, for anyone who wants to understand or change it:
 
 - [docs/README.md](docs/README.md): the overview of the pages, with a diagram of the main data paths.
+
 - [Architecture](docs/architecture.md): how the three mods are built from `mods/` and `shared/`, how a bot follows the game's scenes and input phases, and what one decision looks like from reading the state to the log line.
+
 - [Planner](docs/planner.md): how the bot picks a move: the search, how a round end is scored, what time costs, the node budget, the fallback searches and the current fit in numbers.
+
 - [Game model](docs/game-model.md): the rules as the bot models them: batches and rounds, the turn loop with handcuffs, the items, the dealer's decisions and the state Dictionary.
+
 - [Tools](docs/tools.md): the headless tests, the recorded games and how they are replayed, the simulator's modes, the explainer, and how to check a change to the planner.
+
 - [testdata/README.md](testdata/README.md): the state format and every recorded game.
 
 ## License
